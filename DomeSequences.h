@@ -10,14 +10,23 @@
 // Servo motion uses ServoDispatchPCA9685 (servoDispatch global from .ino).
 // Panel indices below map 1-to-1 to the servoSettings[] array in the .ino.
 //
+// The newest command wins. DM: handlers never run a sequence themselves: they
+// ask domeScheduler for it, and domeService() (called from mainLoop()) runs it.
+// A command that arrives while a sequence is running cancels it: the wait and
+// move helpers see domeShouldAbort() and unwind, domeAbortCleanup() closes the
+// panels, resets holos/logics/PSIs and sends BD:STOP, and then the new sequence
+// starts. DM:STOP does the cancel and cleanup without starting anything.
+//
 // DM:ESTOP freezes every panel servo in place, mid-sequence if necessary, and
-// latches out all other panel motion until DM:RESET is received. Requires
-// COMMAND_SERIAL to be routed through DomeCommandSniffStream in setup() (see
-// AstroPixelsPlus.ino) so the freeze can happen immediately instead of
-// waiting for the currently-running sequence to finish on its own.
+// latches out all other panel motion until DM:RESET is received. No cleanup
+// runs after an ESTOP. COMMAND_SERIAL is also routed through
+// DomeCommandSniffStream in setup() (see AstroPixelsPlus.ino) so the freeze
+// happens the moment the bytes are read.
 //-----------------------------------------------------------------------------------------------
 
 #pragma once
+
+#include "DomeSequenceScheduler.h"
 
 // =============================================================================
 // Panel servo indices — these are servoSettings[] array positions, NOT pin numbers.
@@ -81,12 +90,24 @@ static bool dome_PiesOpen = false;
 static bool dome_AllOpen  = false;
 static bool dome_LowOpen  = false;
 
-// Re-entrancy guard: prevents a second sequence from starting while one runs.
-static bool dome_seqRunning = false;
+// Decides which sequence runs next: the newest DM: command wins. See
+// DomeSequenceScheduler.h and domeService() below.
+static DomeSequenceScheduler domeScheduler;
+
+// Set by domeAbortCleanup(): once nothing else is queued and the panels have
+// settled, domeService() releases every panel servo.
+static bool dome_releasePanelsWhenIdle = false;
 
 // ESTOP latch: freezes every panel servo in place and blocks all further panel
 // motion until DM:RESET is received. Cleared only by domeResetAll().
 static volatile bool dome_eStopActive = false;
+
+// True while the running sequence must unwind as fast as it can: ESTOP, or a
+// newer command has cancelled it. Every wait and move helper checks this.
+static inline bool domeShouldAbort()
+{
+    return dome_eStopActive || domeScheduler.cancelRequested();
+}
 
 // =============================================================================
 // Core helpers
@@ -94,37 +115,31 @@ static volatile bool dome_eStopActive = false;
 
 // Pump the full ReelTwo event loop while waiting.
 // This lets PCA9685 servo tweens animate smoothly during blocking sequences.
-// Always pumps at least once (even if ESTOP is already latched) so serial
-// commands (e.g. DM:RESET) keep being read instead of starving mid-sequence.
+// Always pumps at least once (even when aborting) so serial commands keep
+// being read instead of starving mid-sequence. Returns early on abort.
 static void domeWaitTime(unsigned long ms)
 {
     unsigned long end = millis() + ms;
     do {
         AnimatedEvent::process();
-    } while (millis() < end && !dome_eStopActive);
+    } while (millis() < end && !domeShouldAbort());
 }
 
-// Send a command to the body controller via COMMAND_SERIAL (Serial2).
-static void domeSendToBody(const char* cmd)
+// Write a BD: command to the body controller via COMMAND_SERIAL (Serial2), unconditionally.
+static void domeWriteToBody(const char* cmd)
 {
     COMMAND_SERIAL.print("BD:");
     COMMAND_SERIAL.print(cmd);
     COMMAND_SERIAL.print('\r');
 }
 
-// Notify the body controller that a dome sequence is starting (seconds = safety timeout).
-static void domeBeginSequence(unsigned int seconds)
+// Send a command to the body from a sequence. Dropped while the sequence is
+// unwinding, so a cancelled sequence doesn't fire e.g. its closing BD:HAPPY
+// on its way out.
+static void domeSendToBody(const char* cmd)
 {
-    dome_seqRunning = true;
-    COMMAND_SERIAL.print("dome=seqon,");
-    COMMAND_SERIAL.print(seconds);
-    COMMAND_SERIAL.print('\r');
-}
-
-static void domeEndSequence()
-{
-    COMMAND_SERIAL.print("dome=seqoff\r");
-    dome_seqRunning = false;
+    if (!domeShouldAbort())
+        domeWriteToBody(cmd);
 }
 
 // =============================================================================
@@ -134,17 +149,13 @@ static void domeEndSequence()
 // no further panel motion is accepted until DM:RESET clears it (domeResetAll()).
 //
 // DM:ESTOP is recognized two ways:
-//  1. The normal MARCDUINO_ACTION path below (DomeEStop) — handles it when the
-//     dome is idle, same as every other DM: command.
+//  1. The normal MARCDUINO_ACTION path below (DomeEStop). Sequences run from
+//     domeService(), not from inside the AnimationPlayer, so this action also
+//     runs while a sequence is mid-move (the sequence's waits pump the player).
 //  2. domeEstopSniff(), fed every raw byte read from COMMAND_SERIAL via
-//     DomeCommandSniffStream. This is what makes ESTOP actually interrupt a
-//     sequence that's mid-move: MARCDUINO_ACTION commands are dispatched
-//     through the shared AnimationPlayer, which won't run a newly-queued
-//     action until the *currently* running one returns — but a dome sequence
-//     runs synchronously from a single blocking call, so that queued ESTOP
-//     action would never get a turn until the sequence finished on its own.
-//     Sniffing the raw bytes lets us set dome_eStopActive and freeze servos
-//     immediately, from any call depth, without touching player state.
+//     DomeCommandSniffStream. A second, independent path: it sets
+//     dome_eStopActive and freezes servos the moment the bytes are read, from
+//     any call depth, without touching player state.
 // =============================================================================
 static const uint8_t domeAllPanelIndices[] = { PP1, PP2, PP5, PP6, P1, P2, P3, P4, P7, P10, P11, P13 };
 
@@ -159,8 +170,10 @@ static void domeTriggerEstop()
     if (dome_eStopActive)
         return; // already latched
     dome_eStopActive = true;
+    domeScheduler.abandon();   // drop anything queued; no cleanup may move panels
+    servoSequencer.stop();     // stop any DM:WAVE-style sequencer animation too
     domeFreezeAllServos();
-    domeSendToBody("ESTOP");
+    domeWriteToBody("ESTOP");
 }
 
 // Scans bytes read from COMMAND_SERIAL for the literal "DM:ESTOP\r" line, byte by
@@ -213,12 +226,12 @@ static DomeCommandSniffStream domeEstopSniffStream(COMMAND_SERIAL);
 
 static inline void domeMove(uint8_t idx, uint16_t pos, uint32_t moveMs, bool wait = false)
 {
-    if (dome_eStopActive)
+    if (domeShouldAbort())
         return;
     servoDispatch.moveToPulse(idx, moveMs, pos);
     if (wait) {
         // Blocking: move a servo and wait until it actually arrives.
-        while (servoDispatch.isActive(idx) && !dome_eStopActive)
+        while (servoDispatch.isActive(idx) && !domeShouldAbort())
             AnimatedEvent::process();
     }
 }
@@ -229,7 +242,7 @@ static inline void domeMove(uint8_t idx, uint16_t pos, uint32_t moveMs, bool wai
 static void domeEaseSineInOut(const uint8_t* idx, uint8_t count,
                               int /*from*/, int to, unsigned int durationMs)
 {
-    if (dome_eStopActive)
+    if (domeShouldAbort())
         return;
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::SineEaseInOut);
@@ -243,7 +256,7 @@ static void domeEaseSineInOut(const uint8_t* idx, uint8_t count,
 static void domeEaseOut(const uint8_t* idx, uint8_t count,
                         int /*from*/, int to, unsigned int durationMs)
 {
-    if (dome_eStopActive)
+    if (domeShouldAbort())
         return;
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::SineEaseOut);
@@ -308,8 +321,6 @@ static void domeResetBody()
 // =============================================================================
 static void domeOpenClosePies()
 {
-    domeBeginSequence(12);
-
     if (dome_PiesOpen)
     {
         dome_PiesOpen = false;
@@ -354,8 +365,6 @@ static void domeOpenClosePies()
         servoDispatch.disable(PP1); servoDispatch.disable(PP2);
         servoDispatch.disable(PP5); servoDispatch.disable(PP6);
     }
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -363,8 +372,6 @@ static void domeOpenClosePies()
 // =============================================================================
 static void domeOpenCloseLow()
 {
-    domeBeginSequence(15);
-
     if (dome_LowOpen)
     {
         dome_LowOpen = false;
@@ -432,8 +439,6 @@ static void domeOpenCloseLow()
         servoDispatch.disable(P7);  servoDispatch.disable(P10);
         servoDispatch.disable(P11); servoDispatch.disable(P13);
     }
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -441,8 +446,6 @@ static void domeOpenCloseLow()
 // =============================================================================
 static void domeOpenCloseAll()
 {
-    domeBeginSequence(10);
-
     if (dome_AllOpen)
     {
         dome_AllOpen = false;
@@ -517,8 +520,6 @@ static void domeOpenCloseAll()
         servoDispatch.disable(P7);  servoDispatch.disable(P10);
         servoDispatch.disable(P11); servoDispatch.disable(P13);
     }
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -526,8 +527,6 @@ static void domeOpenCloseAll()
 // =============================================================================
 static void domeFlutter()
 {
-    domeBeginSequence(10);
-
     domeMove(P1,  DOME_PANEL_75_OPEN, DOME_MOVE_SPEED, true);
     domeMove(P2,  DOME_PANEL_75_OPEN, DOME_MOVE_SPEED, true);
     domeMove(P3,  DOME_PANEL_75_OPEN, DOME_MOVE_SPEED, true);
@@ -574,8 +573,6 @@ static void domeFlutter()
     dome_PiesOpen = false;
     dome_AllOpen  = false;
     dome_LowOpen  = false;
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -583,8 +580,6 @@ static void domeFlutter()
 // =============================================================================
 static void domeBloom()
 {
-    domeBeginSequence(8);
-
     static const uint8_t pies[] = { PP1, PP2, PP5, PP6 };
 
     domeEaseOut(pies, 4, DOME_PANEL_CLOSE, DOME_PANEL_OPEN, 1200);
@@ -608,7 +603,6 @@ static void domeBloom()
     servoDispatch.disable(PP5); servoDispatch.disable(PP6);
 
     dome_PiesOpen = false;
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -616,8 +610,6 @@ static void domeBloom()
 // =============================================================================
 static void domeScream()
 {
-    domeBeginSequence(15);
-
     CommandEvent::process(F("HPA0070")); // all holos short circuit random color
     CommandEvent::process(F("HPA105|5")); // all holos wag 5 times
     
@@ -690,8 +682,6 @@ static void domeScream()
     domeResetHolos();
     domeResetLogics();
     domeResetPSIs();
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -699,8 +689,6 @@ static void domeScream()
 // =============================================================================
 static void domeOverload()
 {
-    domeBeginSequence(12);
-
     FLD.selectSequence(LogicEngineRenderer::FAILURE);
     RLD.selectSequence(LogicEngineRenderer::FAILURE);
     
@@ -732,8 +720,6 @@ static void domeOverload()
     domeResetHolos();
     domeResetLogics();
     domeResetPSIs();
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -741,16 +727,12 @@ static void domeOverload()
 // =============================================================================
 static void domeHeart()
 {
-    domeBeginSequence(10);
-
     CommandEvent::process(F("HPF006|10"));
     CommandEvent::process(F("HPR006|10"));
     CommandEvent::process(F("HPT006|10"));
     FLD.selectScrollTextLeft("You're\nWonderful", FLD.kDefault, 0, 10);
     COMMAND_SERIAL.println("4T7");
     domeSendToBody("HEART");
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -758,8 +740,6 @@ static void domeHeart()
 // =============================================================================
 static void domeAlarm()
 {
-    domeBeginSequence(10);
-
     CommandEvent::process(F("HPA0021|10")); // all holos red flashes
 
     FLD.selectSequence(LogicEngineRenderer::ALARM, FLD.kDefault, 0, 10);
@@ -769,8 +749,6 @@ static void domeAlarm()
     COMMAND_SERIAL.println("5T3");
 
     domeSendToBody("ALARM");
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -778,13 +756,9 @@ static void domeAlarm()
 // =============================================================================
 static void domeDisco()
 {
-    domeBeginSequence(46);
-
     Marcduino::processCommand(player, ":SE09");
 
     domeSendToBody("DISCO");
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -792,8 +766,6 @@ static void domeDisco()
 // =============================================================================
 static void domeVader()
 {
-    domeBeginSequence(60);
-
     CommandEvent::process(F("HPA0021|60")); // all holos red flashes
 
     FLD.selectSequence(LogicEngineRenderer::MARCH, FLD.kRed, 0, 60);
@@ -803,8 +775,6 @@ static void domeVader()
     COMMAND_SERIAL.println("5T11");
 
     domeSendToBody("VADER");
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -812,8 +782,6 @@ static void domeVader()
 // =============================================================================
 static void domeRockMarch()
 {
-    domeBeginSequence(47);
-
     CommandEvent::process(F("HPA0021|47")); // all holos red flashes
 
     FLD.selectSequence(LogicEngineRenderer::MARCH, FLD.kRed, 0, 47);
@@ -823,8 +791,6 @@ static void domeRockMarch()
     COMMAND_SERIAL.println("5T11");
 
     domeSendToBody("ROCKMARCH");
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -832,8 +798,6 @@ static void domeRockMarch()
 // =============================================================================
 static void domeHelloThere()
 {
-    domeBeginSequence(4);
-
     FLD.selectScrollTextLeft("Hello\nThere", FLD.kDefault, 0, 10);
     RLD.selectScrollTextLeft("General Kenobi", RLD.randomColor());
 
@@ -851,8 +815,6 @@ static void domeHelloThere()
     domeWaitTime(10);
     domeMove(P1, DOME_PANEL_CLOSE,    DOME_MOVE_SPEED, true);
     servoDispatch.disable(P1);
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -860,8 +822,6 @@ static void domeHelloThere()
 // =============================================================================
 static void domeLeiaMode()
 {
-    domeBeginSequence(3);
-
     CommandEvent::process(F("HPS101|3")); // front holo leia sequence
     CommandEvent::process(F("HPR02|3")); // rear holo off
     CommandEvent::process(F("HPT02|3")); // top holo off
@@ -873,8 +833,6 @@ static void domeLeiaMode()
     COMMAND_SERIAL.println("5T6|3");
     domeSendToBody("LEIA");
     domeWaitTime(500);
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -882,8 +840,6 @@ static void domeLeiaMode()
 // =============================================================================
 static void domeLeiaModeFull()
 {
-    domeBeginSequence(36);
-
     CommandEvent::process(F("HPS101|36")); // front holo leia sequence
     CommandEvent::process(F("HPR02|36")); // rear holo off
     CommandEvent::process(F("HPT02|36")); // top holo off
@@ -895,8 +851,6 @@ static void domeLeiaModeFull()
     COMMAND_SERIAL.println("5T6|36");
     domeSendToBody("LEIAFULL");
     domeWaitTime(500);
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -905,8 +859,6 @@ static void domeLeiaModeFull()
 static void domeResetAll()
 {
     dome_eStopActive = false; // RESET is the only thing that clears a latched ESTOP
-    domeBeginSequence(4);
-
     domeMove(PP1, DOME_PANEL_CLOSE, DOME_MOVE_SPEED);
     domeMove(PP2, DOME_PANEL_CLOSE, DOME_MOVE_SPEED);
     domeMove(PP5, DOME_PANEL_CLOSE, DOME_MOVE_SPEED);
@@ -936,8 +888,6 @@ static void domeResetAll()
     domeResetLogics();
     domeResetPSIs();
     domeResetBody();
-
-    domeEndSequence();
 }
 
 // =============================================================================
@@ -945,7 +895,6 @@ static void domeResetAll()
 // =============================================================================
 static void domeCantina()
 {
-    domeBeginSequence(17);
     domeSendToBody("CANTINA");
 
     Marcduino::processCommand(player, "@1T2|15");
@@ -968,7 +917,7 @@ static void domeCantina()
     bool evenOpen = true;
     unsigned long endTime = millis() + DURATION;
 
-    while (millis() < endTime && !dome_eStopActive)
+    while (millis() < endTime && !domeShouldAbort())
     {
         if (evenOpen)
         {
@@ -1033,38 +982,137 @@ static void domeCantina()
     domeResetPSIs();
     domeResetLogics();
     domeResetHolos();
-
-    domeEndSequence();
 }
+
+// =============================================================================
+// Abort cleanup — puts the dome back to rest after a cancelled sequence
+// =============================================================================
+// How long closing panels get before domeService() releases them.
+#define DOME_CLEANUP_SETTLE_MS  (DOME_MOVE_FASTSPEED + 400)
+
+static unsigned long dome_releasePanelsAt = 0;
+
+// Close every panel, put holos/logics/PSIs back to normal and stop the body.
+// Runs after a sequence is cancelled, on DM:STOP, and before a new sequence
+// that would otherwise fight a still-playing servoSequencer animation (DM:WAVE
+// and friends). It doesn't block: whatever runs next can retarget the panels
+// straight away, and domeService() releases them once things are quiet.
+static void domeAbortCleanup()
+{
+    servoSequencer.stop();
+    for (uint8_t i = 0; i < SizeOfArray(domeAllPanelIndices); i++)
+        servoDispatch.moveToPulse(domeAllPanelIndices[i], DOME_MOVE_FASTSPEED, DOME_PANEL_CLOSE);
+
+    dome_PiesOpen = false;
+    dome_AllOpen  = false;
+    dome_LowOpen  = false;
+
+    domeResetHolos();
+    domeResetLogics();
+    domeResetPSIs();
+    domeWriteToBody("STOP");
+
+    dome_releasePanelsWhenIdle = true;
+    dome_releasePanelsAt = millis() + DOME_CLEANUP_SETTLE_MS;
+}
+
+// =============================================================================
+// Sequence runner — call from mainLoop()
+// =============================================================================
+// Runs whatever domeScheduler hands out until it is idle. Sequences block (their
+// waits pump AnimatedEvent::process(), which is where new DM: commands are read);
+// running them here instead of inside the AnimationPlayer means a new command is
+// only ever recorded, never run nested inside the old sequence.
+static void domeService()
+{
+    for (;;)
+    {
+        DomeSequenceScheduler::Step step = domeScheduler.next();
+        if (step.kind == DomeSequenceScheduler::kCleanup)
+        {
+            if (!dome_eStopActive)  // ESTOP freezes in place: nothing may move
+                domeAbortCleanup();
+            continue;
+        }
+        if (step.kind == DomeSequenceScheduler::kRun)
+        {
+            if (!servoSequencer.isFinished() && !dome_eStopActive)
+                domeAbortCleanup();
+            COMMAND_SERIAL.print("dome=seqon\r");
+            step.sequence();
+            domeScheduler.finished();
+            COMMAND_SERIAL.print("dome=seqoff\r");
+            continue;
+        }
+        break;
+    }
+
+    if (dome_releasePanelsWhenIdle && !dome_eStopActive &&
+        (long)(millis() - dome_releasePanelsAt) >= 0 && servoSequencer.isFinished())
+    {
+        dome_releasePanelsWhenIdle = false;
+        domeFreezeAllServos();  // same servoDispatch.disable() the sequences end with
+    }
+}
+
+// =============================================================================
+// MarcduinoSequence.h aliases that move panels — run through domeScheduler like
+// the dome sequences, so they preempt and get preempted the same way.
+// =============================================================================
+static void domeSeqScream()        { CommandEvent::process("LE3010003"); CommandEvent::process("LE1010003"); sMarcSound.handleCommand("$S"); SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpenClose, ALL_DOME_PANELS_MASK); }
+static void domeSeqWave()          { sMarcSound.handleCommand("$213"); SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWave, ALL_DOME_PANELS_MASK); }
+static void domeSeqSmirkWave()     { sMarcSound.handleCommand("$34");  SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWaveFast, ALL_DOME_PANELS_MASK); }
+static void domeSeqOCWave()        { sMarcSound.handleCommand("$36");  SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelOpenCloseWave, ALL_DOME_PANELS_MASK); }
+static void domeSeqBeepCantina()   { Marcduino::processCommand(player, ":SE05"); }
+static void domeSeqShort()         { Marcduino::processCommand(player, ":SE06"); }
+static void domeSeqSecantina()     { Marcduino::processCommand(player, ":SE07"); }
+static void domeSeqSeleia()        { Marcduino::processCommand(player, ":SE08"); }
+static void domeSeqScreamPanel()   { SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpenClose, ALL_DOME_PANELS_MASK); }
+static void domeSeqWavePanel()     { SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWave, ALL_DOME_PANELS_MASK); }
+static void domeSeqSmirkWavePanel(){ SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWaveFast, ALL_DOME_PANELS_MASK); }
+static void domeSeqOpenWave()      { sMarcSound.handleCommand("$36"); SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelOpenCloseWave, ALL_DOME_PANELS_MASK); }
+static void domeSeqMarchingAnts()  { SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelMarchingAnts, ALL_DOME_PANELS_MASK); }
+static void domeSeqFaint()         { SEQUENCE_PLAY_ONCE_VARSPEED(servoSequencer, SeqPanelAllOpenCloseLong, ALL_DOME_PANELS_MASK, 700, 900); }
+static void domeSeqRythmic()       { SEQUENCE_PLAY_ONCE_SPEED(servoSequencer, SeqPanelAllOpenCloseLong, ALL_DOME_PANELS_MASK, 900); }
 
 // =============================================================================
 // Marcduino serial command handlers — prefix "DM:" on COMMAND_SERIAL
 //
 // Send from any Marcduino-compatible device as:   DM:PIES\r
+//
+// Handlers only ask domeScheduler for a sequence; domeService() runs it. The
+// newest command wins: it cancels whatever is running (see the top of this file).
 // =============================================================================
 
-// DM:RESET and DM:ESTOP are always accepted — RESET must work even while a
-// sequence is winding down after an ESTOP, and ESTOP must work regardless of
-// what else is going on. Every other dome command is blocked while ESTOP is
-// latched (see domeTriggerEstop()); send DM:RESET to clear it.
-MARCDUINO_ACTION(DomeReset,     DM:RESET,       ({ if (!dome_seqRunning) domeResetAll();      }))
-MARCDUINO_ACTION(DomeEStop,     DM:ESTOP,       ({ domeTriggerEstop();                        }))
-MARCDUINO_ACTION(DomePies,      DM:PIES,        ({ if (!dome_seqRunning && !dome_eStopActive) domeOpenClosePies(); }))
-MARCDUINO_ACTION(DomeLow,       DM:LOW,         ({ if (!dome_seqRunning && !dome_eStopActive) domeOpenCloseLow();  }))
-MARCDUINO_ACTION(DomeOpenAll,   DM:OPENALL,     ({ if (!dome_seqRunning && !dome_eStopActive) domeOpenCloseAll();  }))
-MARCDUINO_ACTION(DomeLeia,      DM:LEIA,        ({ if (!dome_seqRunning && !dome_eStopActive) domeLeiaMode();      }))
-MARCDUINO_ACTION(DomeLeiaFull,  DM:LEIAFULL,    ({ if (!dome_seqRunning && !dome_eStopActive) domeLeiaModeFull();  }))
-MARCDUINO_ACTION(DomeHeart,     DM:HEART,       ({ if (!dome_seqRunning && !dome_eStopActive) domeHeart();         }))
-MARCDUINO_ACTION(DomeHello,     DM:HELLO,       ({ if (!dome_seqRunning && !dome_eStopActive) domeHelloThere();    }))
-MARCDUINO_ACTION(DomeScream,    DM:SCREAM,      ({ if (!dome_seqRunning && !dome_eStopActive) domeScream();        }))
-MARCDUINO_ACTION(DomeFlutter,   DM:FLUTTER,     ({ if (!dome_seqRunning && !dome_eStopActive) domeFlutter();       }))
-MARCDUINO_ACTION(DomeOverload,  DM:OVERLOAD,    ({ if (!dome_seqRunning && !dome_eStopActive) domeOverload();      }))
-MARCDUINO_ACTION(DomeBloom,     DM:BLOOM,       ({ if (!dome_seqRunning && !dome_eStopActive) domeBloom();         }))
-MARCDUINO_ACTION(DomeCantina,   DM:CANTINA,     ({ if (!dome_seqRunning && !dome_eStopActive) domeCantina();       }))
-MARCDUINO_ACTION(DomeAlarm,     DM:ALARM,       ({ if (!dome_seqRunning && !dome_eStopActive) domeAlarm();         }))
-MARCDUINO_ACTION(DomeSeqDisco,  DM:DISCO,       ({ if (!dome_seqRunning && !dome_eStopActive) domeDisco();         }))
-MARCDUINO_ACTION(DomeRockMarch, DM:ROCKMARCH,   ({ if (!dome_seqRunning && !dome_eStopActive) domeRockMarch();     }))
-MARCDUINO_ACTION(DomeVader,     DM:VADER,       ({ if (!dome_seqRunning && !dome_eStopActive) domeVader();         }))
+// Every sequence request is refused while ESTOP is latched.
+static void domeRequest(DomeSequenceScheduler::Sequence seq)
+{
+    if (!dome_eStopActive)
+        domeScheduler.request(seq);
+}
+
+// DM:RESET and DM:ESTOP are always accepted: RESET is the only way to clear a
+// latched ESTOP, and ESTOP must work regardless of what else is going on.
+// DM:STOP cancels whatever is running and cleans up, without starting anything.
+MARCDUINO_ACTION(DomeReset,     DM:RESET,       ({ domeScheduler.request(domeResetAll); }))
+MARCDUINO_ACTION(DomeEStop,     DM:ESTOP,       ({ domeTriggerEstop(); }))
+MARCDUINO_ACTION(DomeStop,      DM:STOP,        ({ if (!dome_eStopActive) domeScheduler.requestStop(); }))
+MARCDUINO_ACTION(DomePies,      DM:PIES,        ({ domeRequest(domeOpenClosePies); }))
+MARCDUINO_ACTION(DomeLow,       DM:LOWER,       ({ domeRequest(domeOpenCloseLow);  }))
+MARCDUINO_ACTION(DomeOpenAll,   DM:OPENALL,     ({ domeRequest(domeOpenCloseAll);  }))
+MARCDUINO_ACTION(DomeLeia,      DM:LEIA,        ({ domeRequest(domeLeiaMode);      }))
+MARCDUINO_ACTION(DomeLeiaFull,  DM:LEIAFULL,    ({ domeRequest(domeLeiaModeFull);  }))
+MARCDUINO_ACTION(DomeHeart,     DM:HEART,       ({ domeRequest(domeHeart);         }))
+MARCDUINO_ACTION(DomeHello,     DM:HELLO,       ({ domeRequest(domeHelloThere);    }))
+MARCDUINO_ACTION(DomeScream,    DM:SCREAM,      ({ domeRequest(domeScream);        }))
+MARCDUINO_ACTION(DomeFlutter,   DM:FLUTTER,     ({ domeRequest(domeFlutter);       }))
+MARCDUINO_ACTION(DomeOverload,  DM:OVERLOAD,    ({ domeRequest(domeOverload);      }))
+MARCDUINO_ACTION(DomeBloom,     DM:BLOOM,       ({ domeRequest(domeBloom);         }))
+MARCDUINO_ACTION(DomeCantina,   DM:CANTINA,     ({ domeRequest(domeCantina);       }))
+MARCDUINO_ACTION(DomeAlarm,     DM:ALARM,       ({ domeRequest(domeAlarm);         }))
+MARCDUINO_ACTION(DomeSeqDisco,  DM:DISCO,       ({ domeRequest(domeDisco);         }))
+MARCDUINO_ACTION(DomeRockMarch, DM:ROCKMARCH,   ({ domeRequest(domeRockMarch);     }))
+MARCDUINO_ACTION(DomeVader,     DM:VADER,       ({ domeRequest(domeVader);         }))
 
 // =============================================================================
 // MarcduinoSequence.h aliases — expose predefined SE sequences via DM: names
@@ -1074,29 +1122,26 @@ MARCDUINO_ACTION(DomeVader,     DM:VADER,       ({ if (!dome_seqRunning && !dome
 //
 // Conflicts with dome-local sequences (SCREAM, CANTINA, LEIA) get an "SE"
 // prefix to make clear they are the standard Marcduino versions.
+//
+// The ones that move panels go through domeRequest(); the sound-only ones run
+// directly and play over whatever the dome is doing.
 // =============================================================================
-// MARCDUINO_ACTION sequences — call SEQUENCE_PLAY_ONCE / sMarcSound directly (no re-entrant dispatch)
-// MARCDUINO_ANIMATION sequences — route through player which owns them
-// These call SEQUENCE_PLAY_ONCE* directly against servoSequencer (not the
-// domeXxx()/domeMove() helpers above), so they're independently guarded
-// against starting new panel motion while ESTOP is latched.
-MARCDUINO_ACTION(DomeSeqStop,           DM:STOP,           ({ /* no-op — SE00 stops sequences */ }))
-MARCDUINO_ACTION(DomeSeqScream,         DM:SESCREAM,       ({ CommandEvent::process("LE3010003"); CommandEvent::process("LE1010003"); sMarcSound.handleCommand("$S"); if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpenClose, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqWave,           DM:WAVE,           ({ sMarcSound.handleCommand("$213"); if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWave, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqSmirkWave,      DM:SMIRKWAVE,      ({ sMarcSound.handleCommand("$34");  if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWaveFast, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqOCWave,         DM:OCWAVE,         ({ sMarcSound.handleCommand("$36");  if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelOpenCloseWave, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqBeepCantina,    DM:BEEPCANTINA,    ({ Marcduino::processCommand(player, ":SE05"); }))
-MARCDUINO_ACTION(DomeSeqShort,          DM:SHORT,          ({ Marcduino::processCommand(player, ":SE06"); }))
-MARCDUINO_ACTION(DomeSeqSecantina,      DM:SECANTINA,      ({ Marcduino::processCommand(player, ":SE07"); }))
-MARCDUINO_ACTION(DomeSeqSeleia,         DM:SELEIA,         ({ Marcduino::processCommand(player, ":SE08"); }))
+MARCDUINO_ACTION(DomeSeqScream,         DM:SESCREAM,       ({ domeRequest(domeSeqScream);         }))
+MARCDUINO_ACTION(DomeSeqWave,           DM:WAVE,           ({ domeRequest(domeSeqWave);           }))
+MARCDUINO_ACTION(DomeSeqSmirkWave,      DM:SMIRKWAVE,      ({ domeRequest(domeSeqSmirkWave);      }))
+MARCDUINO_ACTION(DomeSeqOCWave,         DM:OCWAVE,         ({ domeRequest(domeSeqOCWave);         }))
+MARCDUINO_ACTION(DomeSeqBeepCantina,    DM:BEEPCANTINA,    ({ domeRequest(domeSeqBeepCantina);    }))
+MARCDUINO_ACTION(DomeSeqShort,          DM:SHORT,          ({ domeRequest(domeSeqShort);          }))
+MARCDUINO_ACTION(DomeSeqSecantina,      DM:SECANTINA,      ({ domeRequest(domeSeqSecantina);      }))
+MARCDUINO_ACTION(DomeSeqSeleia,         DM:SELEIA,         ({ domeRequest(domeSeqSeleia);         }))
 MARCDUINO_ACTION(DomeSeqScreamNoPanel,  DM:SCREAMNOPANEL,  ({ CommandEvent::process("LE3010003"); CommandEvent::process("LE1010003"); sMarcSound.handleCommand("$S"); }))
-MARCDUINO_ACTION(DomeSeqScreamPanel,    DM:SCREAMPANEL,    ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpenClose, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqWavePanel,      DM:WAVEPANEL,      ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWave, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqSmirkWavePanel, DM:SMIRKWAVEPANEL, ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelWaveFast, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqOpenWave,       DM:OPENWAVE,       ({ sMarcSound.handleCommand("$36"); if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelOpenCloseWave, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqMarchingAnts,   DM:MARCHINGANTS,   ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelMarchingAnts, ALL_DOME_PANELS_MASK); }))
-MARCDUINO_ACTION(DomeSeqFaint,          DM:FAINT,          ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE_VARSPEED(servoSequencer, SeqPanelAllOpenCloseLong, ALL_DOME_PANELS_MASK, 700, 900); }))
-MARCDUINO_ACTION(DomeSeqRythmic,        DM:RYTHMIC,        ({ if (!dome_eStopActive) SEQUENCE_PLAY_ONCE_SPEED(servoSequencer, SeqPanelAllOpenCloseLong, ALL_DOME_PANELS_MASK, 900); }))
+MARCDUINO_ACTION(DomeSeqScreamPanel,    DM:SCREAMPANEL,    ({ domeRequest(domeSeqScreamPanel);    }))
+MARCDUINO_ACTION(DomeSeqWavePanel,      DM:WAVEPANEL,      ({ domeRequest(domeSeqWavePanel);      }))
+MARCDUINO_ACTION(DomeSeqSmirkWavePanel, DM:SMIRKWAVEPANEL, ({ domeRequest(domeSeqSmirkWavePanel); }))
+MARCDUINO_ACTION(DomeSeqOpenWave,       DM:OPENWAVE,       ({ domeRequest(domeSeqOpenWave);       }))
+MARCDUINO_ACTION(DomeSeqMarchingAnts,   DM:MARCHINGANTS,   ({ domeRequest(domeSeqMarchingAnts);   }))
+MARCDUINO_ACTION(DomeSeqFaint,          DM:FAINT,          ({ domeRequest(domeSeqFaint);          }))
+MARCDUINO_ACTION(DomeSeqRythmic,        DM:RYTHMIC,        ({ domeRequest(domeSeqRythmic);        }))
 MARCDUINO_ACTION(DomeSeqHarlemShake,    DM:HARLEMSHAKE,    ({ Marcduino::processCommand(player, "$815"); }))
 MARCDUINO_ACTION(DomeSeqGirlOnFire,     DM:GIRLONFIRE,     ({ Marcduino::processCommand(player, "$821"); }))
 MARCDUINO_ACTION(DomeSeqYoda,           DM:YODA,           ({ Marcduino::processCommand(player, "$720"); }))

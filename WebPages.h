@@ -713,7 +713,7 @@ WAPI servoMoveAPI("/api/servomove", [](Print& out, String query) {
     {
         json = "{\"ok\":false,\"reason\":\"ESTOP active - send DM:RESET\"}";
     }
-    else if (dome_seqRunning)
+    else if (domeScheduler.running())
     {
         json = "{\"ok\":false,\"reason\":\"a dome sequence is running\"}";
     }

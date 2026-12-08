@@ -295,9 +295,9 @@ const ServoSettings servoSettings[] PROGMEM = {
     {7, 1600, 2200, MINI_PANEL},                   /* 6: mini door 2 */
     {8, 1600, 2015, MINI_PANEL},                   /* 7: mini front psi door */
     {9, 1500, 2100, PANEL_GROUP_10 | PIE_PANEL},   /* 8: pie panel 1 */
-    {10, 1600, 2025, PANEL_GROUP_9 | PIE_PANEL},   /* 9: pie panel 2 */
-    {11, 1550, 2050, PANEL_GROUP_8 | PIE_PANEL},   /* 10: pie panel 3 */
-    {12, 1600, 2150, PANEL_GROUP_7 | PIE_PANEL},   /* 11: pie panel 4 */
+    {10, 1500, 2025, PANEL_GROUP_9 | PIE_PANEL},   /* 9: pie panel 2 */
+    {11, 1500, 2050, PANEL_GROUP_8 | PIE_PANEL},   /* 10: pie panel 3 */
+    {12, 1500, 2150, PANEL_GROUP_7 | PIE_PANEL},   /* 11: pie panel 4 */
     {13, 1400, 2100, TOP_PIE_PANEL},               /* 12: dome top panel */
 
     // Second PCA9685 controller
@@ -1109,6 +1109,7 @@ I2CReceiverBase<CONSOLE_BUFFER_SIZE> i2cReceiver(USE_I2C_ADDRESS, [](char *cmd)
 void mainLoop()
 {
     AnimatedEvent::process();
+    domeService();  // runs dome sequences requested by DM: commands (DomeSequences.h)
     sMarcSound.idle();
 #ifdef USE_MENUS
     sDisplay.process();
