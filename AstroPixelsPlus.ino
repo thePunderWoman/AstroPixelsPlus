@@ -1109,6 +1109,7 @@ I2CReceiverBase<CONSOLE_BUFFER_SIZE> i2cReceiver(USE_I2C_ADDRESS, [](char *cmd)
 void mainLoop()
 {
     AnimatedEvent::process();
+    domeService();  // runs dome sequences requested by DM: commands (DomeSequences.h)
     sMarcSound.idle();
 #ifdef USE_MENUS
     sDisplay.process();
