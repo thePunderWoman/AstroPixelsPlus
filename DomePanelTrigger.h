@@ -1,22 +1,23 @@
 //-----------------------------------------------------------------------------------------------
-// DomePieTrigger — direct, analog control of the pie panels ("DM:PIEPCT<0-100>").
+// DomePanelTrigger — direct, analog control of a group of dome panels
+// ("DM:PIEPCT<0-100>" for the pies, "DM:WAVEPCT<0-100>" for the wave panel).
 //
-// Hardware-free so it can be unit tested natively (test/test_dome_pie_trigger).
+// Hardware-free so it can be unit tested natively (test/test_dome_panel_trigger).
 //
-// Not a sequence: a controller's analog trigger streams a percentage, and the pie panels
+// Not a sequence: a controller's analog trigger streams a percentage, and the panels
 // follow it. The command handler calls set(); domeService() (DomeSequences.h) calls
-// takeUpdate() when no sequence is running and moves the pies. Any sequence, STOP, RESET
-// or ESTOP calls cancel(): it owns the pies from then on, until the next trigger value.
+// takeUpdate() when no sequence is running and moves the panels. Any sequence, STOP,
+// RESET or ESTOP calls cancel(): it owns the panels from then on, until the next value.
 //-----------------------------------------------------------------------------------------------
 
 #pragma once
 
 #include <stdint.h>
 
-class DomePieTrigger
+class DomePanelTrigger
 {
 public:
-    // Parses the argument of DM:PIEPCT: 1 to 3 decimal digits and nothing else.
+    // Parses the argument of DM:PIEPCT / DM:WAVEPCT: 1 to 3 decimal digits and nothing else.
     // Values above 100 are clamped to 100. Returns false (pct untouched) on bad input.
     static bool parsePercent(const char* s, uint8_t& pct)
     {
@@ -66,8 +67,8 @@ public:
         fDirty = true;
     }
 
-    // Something else (a sequence, STOP, RESET, ESTOP) takes over the pies. Drops any
-    // unapplied value; the pies are assumed to end up closed.
+    // Something else (a sequence, STOP, RESET, ESTOP) takes over the panels. Drops any
+    // unapplied value; the panels are assumed to end up closed.
     void cancel()
     {
         fDirty = false;
@@ -80,8 +81,8 @@ public:
     // True when set() has a value that takeUpdate() has not handed out yet.
     bool pending() const { return fDirty; }
 
-    // True while the trigger holds the pies open (last applied value above 0).
-    // The pies must not be released (unpowered) while this is true.
+    // True while the trigger holds the panels open (last applied value above 0).
+    // The panels must not be released (unpowered) while this is true.
     bool held() const { return fHeld; }
 
     // The last value handed out by takeUpdate() (0 after cancel()).
@@ -105,4 +106,40 @@ private:
     volatile bool fDirty = false;
     volatile bool fHeld = false;
     volatile uint8_t fApplied = 0;
+};
+
+// A group of panels driven by one DomePanelTrigger: which servos (servoSettings[]
+// indices), how far "100%" opens them, and an optional toggle flag (e.g.
+// dome_PiesOpen) to keep in step with the trigger.
+class DomeTriggeredPanels
+{
+public:
+    DomeTriggeredPanels(const uint8_t* indices, uint8_t count, uint16_t openPulse, bool* openFlag) :
+        fIndices(indices), fCount(count), fOpenPulse(openPulse), fOpenFlag(openFlag) {}
+
+    bool contains(uint8_t idx) const
+    {
+        for (uint8_t i = 0; i < fCount; i++)
+            if (fIndices[i] == idx)
+                return true;
+        return false;
+    }
+
+    // True while the trigger holds this group open and idx is one of its servos.
+    bool holds(uint8_t idx) const { return trigger.held() && contains(idx); }
+
+    // True if any of the groups is holding idx open.
+    static bool anyHolds(DomeTriggeredPanels* const* groups, uint8_t count, uint8_t idx)
+    {
+        for (uint8_t i = 0; i < count; i++)
+            if (groups[i]->holds(idx))
+                return true;
+        return false;
+    }
+
+    DomePanelTrigger trigger;
+    const uint8_t* const fIndices;
+    const uint8_t fCount;
+    const uint16_t fOpenPulse;
+    bool* const fOpenFlag;  // nullptr when no toggle flag tracks this group
 };

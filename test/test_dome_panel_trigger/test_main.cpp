@@ -1,7 +1,7 @@
 #include <unity.h>
-#include "DomePieTrigger.h"
+#include "DomePanelTrigger.h"
 
-typedef DomePieTrigger T;
+typedef DomePanelTrigger T;
 
 static T trig;
 
@@ -164,6 +164,56 @@ static void test_set_clamps_above_100()
     TEST_ASSERT_EQUAL_UINT8(100, pct);
 }
 
+// ---- DomeTriggeredPanels ------------------------------------------------------
+
+static const uint8_t kPies[] = { 8, 9, 10, 11 };
+static const uint8_t kWave[] = { 3 };
+
+static void hold(DomeTriggeredPanels& g, uint8_t pct)
+{
+    uint8_t out;
+    g.trigger.set(pct);
+    g.trigger.takeUpdate(out);
+}
+
+static void test_group_contains_only_its_servos()
+{
+    DomeTriggeredPanels pies(kPies, 4, 2050, nullptr);
+    TEST_ASSERT_TRUE(pies.contains(8));
+    TEST_ASSERT_TRUE(pies.contains(11));
+    TEST_ASSERT_FALSE(pies.contains(3));
+    TEST_ASSERT_FALSE(pies.contains(12));
+}
+
+static void test_group_holds_only_while_trigger_held()
+{
+    DomeTriggeredPanels wave(kWave, 1, 2100, nullptr);
+    TEST_ASSERT_FALSE(wave.holds(3));
+    hold(wave, 60);
+    TEST_ASSERT_TRUE(wave.holds(3));
+    TEST_ASSERT_FALSE(wave.holds(8));     // not one of its servos
+    hold(wave, 0);
+    TEST_ASSERT_FALSE(wave.holds(3));
+}
+
+static void test_any_holds_checks_every_group()
+{
+    DomeTriggeredPanels pies(kPies, 4, 2050, nullptr);
+    DomeTriggeredPanels wave(kWave, 1, 2100, nullptr);
+    DomeTriggeredPanels* const groups[] = { &pies, &wave };
+
+    hold(wave, 30);
+    TEST_ASSERT_TRUE(DomeTriggeredPanels::anyHolds(groups, 2, 3));
+    TEST_ASSERT_FALSE(DomeTriggeredPanels::anyHolds(groups, 2, 9));   // pies not held
+
+    hold(pies, 100);
+    TEST_ASSERT_TRUE(DomeTriggeredPanels::anyHolds(groups, 2, 9));
+
+    wave.trigger.cancel();
+    TEST_ASSERT_FALSE(DomeTriggeredPanels::anyHolds(groups, 2, 3));
+    TEST_ASSERT_FALSE(DomeTriggeredPanels::anyHolds(groups, 2, 0));   // in no group
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -182,5 +232,8 @@ int main(int, char**)
     RUN_TEST(test_cancel_drops_pending_and_hold);
     RUN_TEST(test_set_after_cancel_applies);
     RUN_TEST(test_set_clamps_above_100);
+    RUN_TEST(test_group_contains_only_its_servos);
+    RUN_TEST(test_group_holds_only_while_trigger_held);
+    RUN_TEST(test_any_holds_checks_every_group);
     return UNITY_END();
 }

@@ -23,16 +23,17 @@
 // DomeCommandSniffStream in setup() (see AstroPixelsPlus.ino) so the freeze
 // happens the moment the bytes are read.
 //
-// DM:PIEPCT<0-100> is not a sequence: it drives the four pie panels directly to
-// that percentage open, for an analog trigger (see DomePieTrigger.h). It
-// preempts a running sequence like any other command, and any later sequence,
-// STOP, RESET or ESTOP takes the pies back from it.
+// DM:PIEPCT<0-100> and DM:WAVEPCT<0-100> are not sequences: they drive the four
+// pie panels, or the Hello There wave panel (P1), directly to that percentage
+// open, for an analog trigger (see DomePanelTrigger.h). They preempt a running
+// sequence like any other command, and any later sequence, STOP, RESET or ESTOP
+// takes the panels back from them.
 //-----------------------------------------------------------------------------------------------
 
 #pragma once
 
 #include "DomeSequenceScheduler.h"
-#include "DomePieTrigger.h"
+#include "DomePanelTrigger.h"
 
 // =============================================================================
 // Panel servo indices — these are servoSettings[] array positions, NOT pin numbers.
@@ -89,11 +90,11 @@
 #define DOME_MOVE_CLOSESPEED   100
 #define DOME_MOVE_OVERLOAD     300   // intentionally very slow drift
 
-// DM:PIEPCT (analog trigger): time for a full 0→100% sweep, so the pies move at
-// a steady speed however far the trigger jumps, and the shortest move time for
-// the small steps a trigger streams.
-#define DOME_PIE_TRIGGER_FULL_TRAVEL_MS  DOME_MOVE_SPEED
-#define DOME_PIE_TRIGGER_MIN_MOVE_MS     20
+// DM:PIEPCT / DM:WAVEPCT (analog trigger): time for a full 0→100% sweep, so the
+// panels move at a steady speed however far the trigger jumps, and the shortest
+// move time for the small steps a trigger streams.
+#define DOME_PANEL_TRIGGER_FULL_TRAVEL_MS  DOME_MOVE_SPEED
+#define DOME_PANEL_TRIGGER_MIN_MOVE_MS     20
 
 // =============================================================================
 // Panel open/close state (toggle tracking)
@@ -106,8 +107,22 @@ static bool dome_LowOpen  = false;
 // DomeSequenceScheduler.h and domeService() below.
 static DomeSequenceScheduler domeScheduler;
 
-// DM:PIEPCT state: the newest trigger position, applied by domeService().
-static DomePieTrigger domePieTrigger;
+static const uint8_t domePieIndices[]  = { PP1, PP2, PP5, PP6 };
+static const uint8_t domeWaveIndices[] = { P1 };  // the Hello There wave panel
+
+static DomeTriggeredPanels domePieTrigger(domePieIndices, SizeOfArray(domePieIndices),
+        DOME_PIE_PANEL_OPEN, &dome_PiesOpen);
+static DomeTriggeredPanels domeWaveTrigger(domeWaveIndices, SizeOfArray(domeWaveIndices),
+        DOME_PANEL_OPEN, nullptr);
+// Panels driven directly by an analog trigger, applied by domeService().
+static DomeTriggeredPanels* const domePanelTriggers[] = { &domePieTrigger, &domeWaveTrigger };
+
+// A sequence, STOP, RESET or ESTOP takes every triggered panel back.
+static void domeCancelPanelTriggers()
+{
+    for (uint8_t i = 0; i < SizeOfArray(domePanelTriggers); i++)
+        domePanelTriggers[i]->trigger.cancel();
+}
 
 // Set by domeAbortCleanup(): once nothing else is queued and the panels have
 // settled, domeService() releases every panel servo.
@@ -186,7 +201,7 @@ static void domeTriggerEstop()
         return; // already latched
     dome_eStopActive = true;
     domeScheduler.abandon();   // drop anything queued; no cleanup may move panels
-    domePieTrigger.cancel();   // and the trigger may not move the pies either
+    domeCancelPanelTriggers(); // and no trigger may move its panels either
     servoSequencer.stop();     // stop any DM:WAVE-style sequencer animation too
     domeFreezeAllServos();
     domeWriteToBody("ESTOP");
@@ -1033,38 +1048,28 @@ static void domeAbortCleanup()
 }
 
 // =============================================================================
-// Pie trigger (DM:PIEPCT) — direct analog control of the pie panels
+// Panel triggers (DM:PIEPCT, DM:WAVEPCT) — direct analog control of panels
 // =============================================================================
-static const uint8_t domePieIndices[] = { PP1, PP2, PP5, PP6 };
 
-static bool domeIsPie(uint8_t idx)
-{
-    for (uint8_t i = 0; i < SizeOfArray(domePieIndices); i++)
-        if (domePieIndices[i] == idx)
-            return true;
-    return false;
-}
-
-// Release every panel servo, except the pies while the trigger holds them open:
-// a released pie would no longer be held where the trigger put it.
+// Release every panel servo except the ones a trigger is holding open: a
+// released servo would no longer be held where the trigger put it.
 static void domeReleaseIdlePanels()
 {
-    bool keepPies = domePieTrigger.held();
     for (uint8_t i = 0; i < SizeOfArray(domeAllPanelIndices); i++)
     {
         uint8_t idx = domeAllPanelIndices[i];
-        if (!(keepPies && domeIsPie(idx)))
+        if (!DomeTriggeredPanels::anyHolds(domePanelTriggers, SizeOfArray(domePanelTriggers), idx))
             servoDispatch.disable(idx);
     }
 }
 
-// Moves the pies to the newest trigger position. Only called from domeService()
-// when no sequence is running.
-static void domeApplyPieTrigger()
+// Moves one group of panels to its newest trigger position. Only called from
+// domeService() when no sequence is running.
+static void domeApplyPanelTrigger(DomeTriggeredPanels& panels)
 {
-    uint8_t fromPct = domePieTrigger.applied();
+    uint8_t fromPct = panels.trigger.applied();
     uint8_t pct;
-    if (dome_eStopActive || !domePieTrigger.takeUpdate(pct))
+    if (dome_eStopActive || !panels.trigger.takeUpdate(pct))
         return;
 
     // A DM:WAVE-style servoSequencer animation may still be playing after its
@@ -1072,19 +1077,26 @@ static void domeApplyPieTrigger()
     if (!servoSequencer.isFinished())
         domeAbortCleanup();
 
-    uint16_t pulse = DomePieTrigger::pulseFor(pct, DOME_PANEL_CLOSE, DOME_PIE_PANEL_OPEN);
-    uint32_t moveMs = DomePieTrigger::moveTimeFor(fromPct, pct,
-            DOME_PIE_TRIGGER_FULL_TRAVEL_MS, DOME_PIE_TRIGGER_MIN_MOVE_MS);
-    for (uint8_t i = 0; i < SizeOfArray(domePieIndices); i++)
-        servoDispatch.moveToPulse(domePieIndices[i], moveMs, pulse);
+    uint16_t pulse = DomePanelTrigger::pulseFor(pct, DOME_PANEL_CLOSE, panels.fOpenPulse);
+    uint32_t moveMs = DomePanelTrigger::moveTimeFor(fromPct, pct,
+            DOME_PANEL_TRIGGER_FULL_TRAVEL_MS, DOME_PANEL_TRIGGER_MIN_MOVE_MS);
+    for (uint8_t i = 0; i < panels.fCount; i++)
+        servoDispatch.moveToPulse(panels.fIndices[i], moveMs, pulse);
 
-    dome_PiesOpen = (pct > 0);  // so a following DM:PIES closes them
+    if (panels.fOpenFlag != nullptr)
+        *panels.fOpenFlag = (pct > 0);  // e.g. so a following DM:PIES closes them
     if (pct == 0)
     {
-        // Trigger let go: release the pies once they have closed.
+        // Trigger let go: release the panels once they have closed.
         dome_releasePanelsWhenIdle = true;
         dome_releasePanelsAt = millis() + moveMs + 400;
     }
+}
+
+static void domeApplyPanelTriggers()
+{
+    for (uint8_t i = 0; i < SizeOfArray(domePanelTriggers); i++)
+        domeApplyPanelTrigger(*domePanelTriggers[i]);
 }
 
 // =============================================================================
@@ -1118,7 +1130,7 @@ static void domeService()
         break;
     }
 
-    domeApplyPieTrigger();
+    domeApplyPanelTriggers();
 
     if (dome_releasePanelsWhenIdle && !dome_eStopActive &&
         (long)(millis() - dome_releasePanelsAt) >= 0 && servoSequencer.isFinished())
@@ -1158,37 +1170,38 @@ static void domeSeqRythmic()       { SEQUENCE_PLAY_ONCE_SPEED(servoSequencer, Se
 // =============================================================================
 
 // Every sequence request is refused while ESTOP is latched. A sequence takes
-// the pies back from the trigger.
+// the panels back from the triggers.
 static void domeRequest(DomeSequenceScheduler::Sequence seq)
 {
     if (!dome_eStopActive)
     {
-        domePieTrigger.cancel();
+        domeCancelPanelTriggers();
         domeScheduler.request(seq);
     }
 }
 
-// DM:PIEPCT<0-100>: e.g. DM:PIEPCT0 (closed), DM:PIEPCT50, DM:PIEPCT100 (open).
-// Records the newest value and preempts a running or queued sequence; the pies
-// move in domeService() once that has unwound. Malformed values are ignored.
-static void domePieTriggerCommand(const char* arg)
+// DM:PIEPCT<0-100> / DM:WAVEPCT<0-100>: e.g. DM:PIEPCT0 (closed), DM:PIEPCT50,
+// DM:PIEPCT100 (open). Records the newest value and preempts a running or
+// queued sequence; the panels move in domeService() once that has unwound.
+// Malformed values are ignored.
+static void domePanelTriggerCommand(DomeTriggeredPanels& panels, const char* arg)
 {
     uint8_t pct;
-    if (dome_eStopActive || !DomePieTrigger::parsePercent(arg, pct))
+    if (dome_eStopActive || !DomePanelTrigger::parsePercent(arg, pct))
         return;
-    domePieTrigger.set(pct);
+    panels.trigger.set(pct);
     domeScheduler.preempt();
 }
 
 // DM:RESET and DM:ESTOP are always accepted: RESET is the only way to clear a
 // latched ESTOP, and ESTOP must work regardless of what else is going on.
 // DM:STOP cancels whatever is running and cleans up, without starting anything.
-MARCDUINO_ACTION(DomeReset,     DM:RESET,       ({ domePieTrigger.cancel(); domeScheduler.request(domeResetAll); }))
+MARCDUINO_ACTION(DomeReset,     DM:RESET,       ({ domeCancelPanelTriggers(); domeScheduler.request(domeResetAll); }))
 MARCDUINO_ACTION(DomeEStop,     DM:ESTOP,       ({ domeTriggerEstop(); }))
-MARCDUINO_ACTION(DomeStop,      DM:STOP,        ({ if (!dome_eStopActive) { domePieTrigger.cancel(); domeScheduler.requestStop(); } }))
-// Not a prefix of, or prefixed by, any other DM: name (Marcduino matches by prefix,
-// so e.g. "DM:BLOOM50" would also fire DM:BLOOM).
-MARCDUINO_ACTION(DomePiePct,    DM:PIEPCT,      ({ domePieTriggerCommand(Marcduino::getCommand()); }))
+MARCDUINO_ACTION(DomeStop,      DM:STOP,        ({ if (!dome_eStopActive) { domeCancelPanelTriggers(); domeScheduler.requestStop(); } }))
+// Not a prefix of, or prefixed by, any other DM: name. See DM:WAVEPCT at the
+// bottom of this file for why that matters.
+MARCDUINO_ACTION(DomePiePct,    DM:PIEPCT,      ({ domePanelTriggerCommand(domePieTrigger, Marcduino::getCommand()); }))
 MARCDUINO_ACTION(DomePies,      DM:PIES,        ({ domeRequest(domeOpenClosePies); }))
 MARCDUINO_ACTION(DomeLow,       DM:LOWER,       ({ domeRequest(domeOpenCloseLow);  }))
 MARCDUINO_ACTION(DomeOpenAll,   DM:OPENALL,     ({ domeRequest(domeOpenCloseAll);  }))
@@ -1237,3 +1250,14 @@ MARCDUINO_ACTION(DomeSeqRythmic,        DM:RYTHMIC,        ({ domeRequest(domeSe
 MARCDUINO_ACTION(DomeSeqHarlemShake,    DM:HARLEMSHAKE,    ({ Marcduino::processCommand(player, "$815"); }))
 MARCDUINO_ACTION(DomeSeqGirlOnFire,     DM:GIRLONFIRE,     ({ Marcduino::processCommand(player, "$821"); }))
 MARCDUINO_ACTION(DomeSeqYoda,           DM:YODA,           ({ Marcduino::processCommand(player, "$720"); }))
+
+// =============================================================================
+// DM:WAVEPCT<0-100> — the Hello There wave panel (P1), driven by an analog trigger
+//
+// MUST stay registered after DM:WAVE. Marcduino::processCommand() runs every
+// action whose name is a prefix of the received line, in registration order, and
+// each one replaces the last (player.animateOnce()), so the last match wins.
+// "DM:WAVEPCT50" matches both DM:WAVE and DM:WAVEPCT; registered here, DM:WAVEPCT
+// wins and DM:WAVE does not run. (DM:WAVEPANEL and DM:LEIAFULL rely on the same.)
+// =============================================================================
+MARCDUINO_ACTION(DomeWavePct,   DM:WAVEPCT,     ({ domePanelTriggerCommand(domeWaveTrigger, Marcduino::getCommand()); }))
