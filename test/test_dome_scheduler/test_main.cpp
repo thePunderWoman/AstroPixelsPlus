@@ -149,6 +149,45 @@ static void test_nothing_starts_until_running_sequence_finishes()
     assertKind(S::kCleanup);
 }
 
+static void test_preempt_when_idle_does_nothing()
+{
+    sched.preempt();
+    TEST_ASSERT_FALSE(sched.cancelRequested());
+    assertKind(S::kIdle);           // no cleanup: an idle dome is left alone
+}
+
+static void test_preempt_while_running_cancels_and_cleans_up_only()
+{
+    sched.request(seqA);
+    assertRun(seqA);
+    sched.preempt();
+    TEST_ASSERT_TRUE(sched.cancelRequested());
+    sched.finished();
+    assertKind(S::kCleanup);
+    assertKind(S::kIdle);           // nothing new starts
+}
+
+static void test_preempt_drops_queued_request()
+{
+    sched.request(seqA);
+    sched.preempt();
+    assertKind(S::kIdle);
+}
+
+static void test_preempt_keeps_owed_stop_cleanup()
+{
+    sched.requestStop();
+    sched.preempt();
+    assertKind(S::kCleanup);
+}
+
+static void test_request_after_preempt_runs()
+{
+    sched.preempt();
+    sched.request(seqC);
+    assertRun(seqC);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -164,5 +203,10 @@ int main(int, char**)
     RUN_TEST(test_abandon_drops_queue_and_owed_cleanup);
     RUN_TEST(test_request_after_abandon_runs);
     RUN_TEST(test_nothing_starts_until_running_sequence_finishes);
+    RUN_TEST(test_preempt_when_idle_does_nothing);
+    RUN_TEST(test_preempt_while_running_cancels_and_cleans_up_only);
+    RUN_TEST(test_preempt_drops_queued_request);
+    RUN_TEST(test_preempt_keeps_owed_stop_cleanup);
+    RUN_TEST(test_request_after_preempt_runs);
     return UNITY_END();
 }

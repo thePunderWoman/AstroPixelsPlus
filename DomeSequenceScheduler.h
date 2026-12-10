@@ -51,6 +51,16 @@ public:
             fCancel = true;
     }
 
+    // Something outside the scheduler (the pie trigger) is taking over: cancel whatever
+    // is running and drop a queued request. Unlike requestStop(), an idle dome is left
+    // alone: cleanup only follows if a sequence was actually cancelled.
+    void preempt()
+    {
+        fPending = nullptr;
+        if (fRunning)
+            fCancel = true;
+    }
+
     // Forget queued work and any cleanup still owed. Used by ESTOP, which freezes
     // servos in place: the running sequence unwinds on the ESTOP latch itself, and
     // no cleanup may move panels afterwards.
