@@ -17,9 +17,10 @@
 // panels, resets holos/logics/PSIs and sends BD:STOP, and then the new sequence
 // starts. DM:STOP does the cancel and cleanup without starting anything.
 //
-// DM:ESTOP freezes every panel servo in place, mid-sequence if necessary, and
+// DM:ESTOP stops every panel servo where it is, mid-sequence if necessary, and
 // latches out all other panel motion until DM:RESET is received. No cleanup
-// runs after an ESTOP. COMMAND_SERIAL is also routed through
+// runs after an ESTOP. The panels are not held there under power: see
+// domeFreezeAllServos(). COMMAND_SERIAL is also routed through
 // DomeCommandSniffStream in setup() (see AstroPixelsPlus.ino) so the freeze
 // happens the moment the bytes are read.
 //
@@ -125,7 +126,8 @@ static void domeCancelPanelTriggers()
 }
 
 // Set by domeAbortCleanup(): once nothing else is queued and the panels have
-// settled, domeService() releases every panel servo.
+// settled, domeService() releases every panel servo (servoDispatch.disable(),
+// see domeFreezeAllServos()).
 static bool dome_releasePanelsWhenIdle = false;
 
 // ESTOP latch: freezes every panel servo in place and blocks all further panel
@@ -175,8 +177,8 @@ static void domeSendToBody(const char* cmd)
 // =============================================================================
 // ESTOP — emergency stop
 // =============================================================================
-// Freezes every dome panel servo exactly where it is and latches the board so
-// no further panel motion is accepted until DM:RESET clears it (domeResetAll()).
+// Stops every dome panel servo where it is and latches the board so no further
+// panel motion is accepted until DM:RESET clears it (domeResetAll()).
 //
 // DM:ESTOP is recognized two ways:
 //  1. The normal MARCDUINO_ACTION path below (DomeEStop). Sequences run from
@@ -189,10 +191,18 @@ static void domeSendToBody(const char* cmd)
 // =============================================================================
 static const uint8_t domeAllPanelIndices[] = { PP1, PP2, PP5, PP6, P1, P2, P3, P4, P7, P10, P11, P13 };
 
+// servoDispatch.disable() only clears the library's move state for a servo, so
+// a move in progress stops where it is. It does not write to the PCA9685, and it
+// neither holds the servo nor cuts its pulse:
+//  - after a finished move the pulse is already off: ServoDispatchPCA9685 turns
+//    a channel fully off as soon as its move ends;
+//  - mid-move, the last pulse keeps going until the library's output auto-off
+//    turns every channel off, about 500 ms after the last move started.
+// So the servos are unpowered (no pulse) within about half a second either way.
 static void domeFreezeAllServos()
 {
     for (uint8_t i = 0; i < SizeOfArray(domeAllPanelIndices); i++)
-        servoDispatch.disable(domeAllPanelIndices[i]); // holds current position under power, does not detach
+        servoDispatch.disable(domeAllPanelIndices[i]);
 }
 
 static void domeTriggerEstop()
@@ -1051,8 +1061,9 @@ static void domeAbortCleanup()
 // Panel triggers (DM:PIEPCT, DM:WAVEPCT) — direct analog control of panels
 // =============================================================================
 
-// Release every panel servo except the ones a trigger is holding open: a
-// released servo would no longer be held where the trigger put it.
+// Release every panel servo except the ones a trigger is holding open: release
+// stops a move in progress, and would cut a trigger move short of its target.
+// (Holding open costs no power: the pulse stops when each move finishes.)
 static void domeReleaseIdlePanels()
 {
     for (uint8_t i = 0; i < SizeOfArray(domeAllPanelIndices); i++)
