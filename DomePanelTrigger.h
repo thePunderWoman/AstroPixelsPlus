@@ -82,7 +82,8 @@ public:
     bool pending() const { return fDirty; }
 
     // True while the trigger holds the panels open (last applied value above 0).
-    // The panels must not be released (unpowered) while this is true.
+    // domeReleaseIdlePanels() skips the panels while this is true, so a release
+    // doesn't cut a trigger move short.
     bool held() const { return fHeld; }
 
     // The last value handed out by takeUpdate() (0 after cancel()).
