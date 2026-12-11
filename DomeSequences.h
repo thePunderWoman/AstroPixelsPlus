@@ -859,6 +859,30 @@ static void domeHelloThere()
 }
 
 // =============================================================================
+// Farewell and may the force be with you — P1 waves goodbye
+// =============================================================================
+static void domeFarewell()
+{
+    FLD.selectScrollTextLeft("Goodbye\nMy friend", FLD.kDefault, 0, 10);
+    RLD.selectScrollTextLeft("May the force be with you", RLD.randomColor());
+
+    domeSendToBody("FORCEBEWITHYOU");
+
+    domeMove(P1, DOME_PANEL_OPEN,     DOME_MOVE_SPEED, true);
+    domeWaitTime(10);
+    domeMove(P1, DOME_PANEL_50_OPEN,  DOME_MOVE_SPEED, true);
+    domeWaitTime(10);
+    domeMove(P1, DOME_PANEL_OPEN,     DOME_MOVE_SPEED, true);
+    domeWaitTime(10);
+    domeMove(P1, DOME_PANEL_50_OPEN,  DOME_MOVE_SPEED, true);
+    domeWaitTime(10);
+    domeMove(P1, DOME_PANEL_OPEN,     DOME_MOVE_SPEED, true);
+    domeWaitTime(10);
+    domeMove(P1, DOME_PANEL_CLOSE,    DOME_MOVE_SPEED, true);
+    servoDispatch.disable(P1);
+}
+
+// =============================================================================
 // Leia — front HP runs Leia LED sequence, all other HPs off, logics Leia mode
 // =============================================================================
 static void domeLeiaMode()
@@ -1220,6 +1244,7 @@ MARCDUINO_ACTION(DomeLeia,      DM:LEIA,        ({ domeRequest(domeLeiaMode);   
 MARCDUINO_ACTION(DomeLeiaFull,  DM:LEIAFULL,    ({ domeRequest(domeLeiaModeFull);  }))
 MARCDUINO_ACTION(DomeHeart,     DM:HEART,       ({ domeRequest(domeHeart);         }))
 MARCDUINO_ACTION(DomeHello,     DM:HELLO,       ({ domeRequest(domeHelloThere);    }))
+MARCDUINO_ACTION(DomeFarewell,  DM:FAREWELL,    ({ domeRequest(domeFarewell); }))
 MARCDUINO_ACTION(DomeScream,    DM:SCREAM,      ({ domeRequest(domeScream);        }))
 MARCDUINO_ACTION(DomeFlutter,   DM:FLUTTER,     ({ domeRequest(domeFlutter);       }))
 MARCDUINO_ACTION(DomeOverload,  DM:OVERLOAD,    ({ domeRequest(domeOverload);      }))
