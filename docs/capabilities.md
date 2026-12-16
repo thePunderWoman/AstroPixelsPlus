@@ -60,8 +60,11 @@ PCA9685 pin number: `P1`–`P16` on the first board, `P17` and up on the second.
 | 13–18 | P17–P22 | Dome/Holos | Front, top and rear holo, horizontal and vertical | M |
 
 - **Closed and open:** `closed_us` is a servo's `servoSettings[]` start pulse and `open_us`
-  its end pulse, the ends Reeltwo's `:OPnn`/`:CLnn` sequences move between. The defaults come
-  from `servoSettings[]`.
+  its end pulse. The defaults come from `servoSettings[]`. Everything that moves a panel
+  uses them: Reeltwo's `:OPnn`/`:CLnn`, the `DM:` sequences and `DM:PIEPCT`/`DM:WAVEPCT`,
+  which give positions as percentages (0 % closed, 100 % open, 25/50/75 % between), and
+  CAPI MOVE. A `DM:` sequence's 50 % and a CAPI MOVE to 50 % land on the same pulse. So
+  calibrating a panel with SET changes how every sequence moves it.
 - **`legacy_mask`:** the servo's `servoSettings[]` group bits, such as `PANEL_GROUP_4 |
   SMALL_PANEL`. `PANEL_GROUP_n` is the group `:OPnn` and `:CLnn` move.
 - **`speed_ms`:** 150 ms by default, the `DM:` sequences' normal move time.
@@ -88,9 +91,6 @@ PCA9685 pin number: `P1`–`P16` on the first board, `P17` and up on the second.
 
 ## Not yet
 
-- The `DM:` sequences and `DM:PIEPCT`/`DM:WAVEPCT` still move panels to fixed pulse widths
-  (1400 µs closed, 2100 µs open, 2050 µs for the pies), clamped to each servo's ends. They
-  are to move onto each servo's own closed and open ends, as percentages.
 - The board id can only be changed in the firmware.
 - The web Servo Tester shows the live ends but doesn't set them: copy its numbers into a
   CAPI SET, or into `servoSettings[]`.

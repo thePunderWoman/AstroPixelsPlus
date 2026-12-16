@@ -37,13 +37,16 @@ public:
         return true;
     }
 
-    // Pulse width for pct percent of the way from closedPulse to openPulse.
+    // Pulse width for pct percent of the way from closedPulse to openPulse, rounded to
+    // the nearest µs the same way as the Capabilities API's percentToUs(), so a DM:
+    // sequence's 50% and a CAPI MOVE to 50% land on the same pulse.
     static uint16_t pulseFor(uint8_t pct, uint16_t closedPulse, uint16_t openPulse)
     {
         if (pct > 100)
             pct = 100;
-        int32_t range = (int32_t)openPulse - (int32_t)closedPulse;
-        return (uint16_t)((int32_t)closedPulse + range * pct / 100);
+        int32_t offset = ((int32_t)openPulse - (int32_t)closedPulse) * pct;
+        offset = (offset + (offset >= 0 ? 50 : -50)) / 100;
+        return (uint16_t)((int32_t)closedPulse + offset);
     }
 
     // Move time for travelling from one percentage to another, so the panels move at
@@ -110,13 +113,13 @@ private:
 };
 
 // A group of panels driven by one DomePanelTrigger: which servos (servoSettings[]
-// indices), how far "100%" opens them, and an optional toggle flag (e.g.
-// dome_PiesOpen) to keep in step with the trigger.
+// indices), and an optional toggle flag (e.g. dome_PiesOpen) to keep in step with
+// the trigger. 100% opens each servo to its own open end.
 class DomeTriggeredPanels
 {
 public:
-    DomeTriggeredPanels(const uint8_t* indices, uint8_t count, uint16_t openPulse, bool* openFlag) :
-        fIndices(indices), fCount(count), fOpenPulse(openPulse), fOpenFlag(openFlag) {}
+    DomeTriggeredPanels(const uint8_t* indices, uint8_t count, bool* openFlag) :
+        fIndices(indices), fCount(count), fOpenFlag(openFlag) {}
 
     bool contains(uint8_t idx) const
     {
@@ -141,6 +144,5 @@ public:
     DomePanelTrigger trigger;
     const uint8_t* const fIndices;
     const uint8_t fCount;
-    const uint16_t fOpenPulse;
     bool* const fOpenFlag;  // nullptr when no toggle flag tracks this group
 };
