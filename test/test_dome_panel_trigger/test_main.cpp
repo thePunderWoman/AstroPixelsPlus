@@ -73,6 +73,14 @@ static void test_pulse_clamps_percent()
     TEST_ASSERT_EQUAL_UINT16(2050, T::pulseFor(200, 1400, 2050));
 }
 
+static void test_pulse_rounds_to_nearest_us()
+{
+    TEST_ASSERT_EQUAL_UINT16(1458, T::pulseFor(1, 1450, 2225));        // 7.75 rounds up
+    TEST_ASSERT_EQUAL_UINT16(1556, T::pulseFor(1, 1550, 2100));        // 5.5 rounds up
+    TEST_ASSERT_EQUAL_UINT16(2094, T::pulseFor(1, 2100, 1550));        // -5.5 rounds away from zero
+    TEST_ASSERT_EQUAL_UINT16(1505, T::pulseFor(1, 1500, 2025));        // 5.25 rounds down
+}
+
 // ---- moveTimeFor ------------------------------------------------------------
 
 static void test_move_time_scales_with_distance()
@@ -178,7 +186,7 @@ static void hold(DomeTriggeredPanels& g, uint8_t pct)
 
 static void test_group_contains_only_its_servos()
 {
-    DomeTriggeredPanels pies(kPies, 4, 2050, nullptr);
+    DomeTriggeredPanels pies(kPies, 4, nullptr);
     TEST_ASSERT_TRUE(pies.contains(8));
     TEST_ASSERT_TRUE(pies.contains(11));
     TEST_ASSERT_FALSE(pies.contains(3));
@@ -187,7 +195,7 @@ static void test_group_contains_only_its_servos()
 
 static void test_group_holds_only_while_trigger_held()
 {
-    DomeTriggeredPanels wave(kWave, 1, 2100, nullptr);
+    DomeTriggeredPanels wave(kWave, 1, nullptr);
     TEST_ASSERT_FALSE(wave.holds(3));
     hold(wave, 60);
     TEST_ASSERT_TRUE(wave.holds(3));
@@ -198,8 +206,8 @@ static void test_group_holds_only_while_trigger_held()
 
 static void test_any_holds_checks_every_group()
 {
-    DomeTriggeredPanels pies(kPies, 4, 2050, nullptr);
-    DomeTriggeredPanels wave(kWave, 1, 2100, nullptr);
+    DomeTriggeredPanels pies(kPies, 4, nullptr);
+    DomeTriggeredPanels wave(kWave, 1, nullptr);
     DomeTriggeredPanels* const groups[] = { &pies, &wave };
 
     hold(wave, 30);
@@ -221,6 +229,7 @@ int main(int, char**)
     RUN_TEST(test_parse_clamps_above_100);
     RUN_TEST(test_parse_rejects_bad_input);
     RUN_TEST(test_pulse_endpoints_and_midpoint);
+    RUN_TEST(test_pulse_rounds_to_nearest_us);
     RUN_TEST(test_pulse_works_when_open_is_below_closed);
     RUN_TEST(test_pulse_clamps_percent);
     RUN_TEST(test_move_time_scales_with_distance);

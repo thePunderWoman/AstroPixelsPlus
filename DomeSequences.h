@@ -67,16 +67,18 @@
 #define PP6  11
 
 // =============================================================================
-// Panel position values (pulse width in microseconds).
-// servoSettings uses 800–2200 µs; tune PANEL_OPEN / PANEL_CLOSE for your panels.
+// Panel positions, in percent open: 0 is a servo's closed end and 100 its open end.
+// The ends are each servo's own calibration, its servoDispatch start and end
+// pulses: servoSettings[] by default, or what a client set through the
+// Capabilities API (DomeCapi.h). Calibrate a panel there, not here.
 // =============================================================================
-#define DOME_PANEL_OPEN      2100
-#define DOME_PIE_PANEL_OPEN  2050
-#define DOME_PANEL_CLOSE     1400
-#define DOME_PANEL_RANGE     (DOME_PANEL_OPEN - DOME_PANEL_CLOSE)
-#define DOME_PANEL_75_OPEN   (DOME_PANEL_CLOSE + (DOME_PANEL_RANGE * 3 / 4))
-#define DOME_PANEL_50_OPEN   (DOME_PANEL_CLOSE + (DOME_PANEL_RANGE / 2))
-#define DOME_PANEL_25_OPEN   (DOME_PANEL_CLOSE + (DOME_PANEL_RANGE / 4))
+#define DOME_PANEL_OPEN       100
+#define DOME_PIE_PANEL_OPEN   100
+#define DOME_PANEL_CLOSE      0
+#define DOME_PANEL_75_OPEN    75
+#define DOME_PANEL_50_OPEN    50
+#define DOME_PANEL_25_OPEN    25
+#define DOME_PIE_PANEL_FLUTTER 77  // Bloom's wiggle: just short of open
 
 // =============================================================================
 // Move-time constants (milliseconds). 
@@ -111,10 +113,8 @@ static DomeSequenceScheduler domeScheduler;
 static const uint8_t domePieIndices[]  = { PP1, PP2, PP5, PP6 };
 static const uint8_t domeWaveIndices[] = { P1 };  // the Hello There wave panel
 
-static DomeTriggeredPanels domePieTrigger(domePieIndices, SizeOfArray(domePieIndices),
-        DOME_PIE_PANEL_OPEN, &dome_PiesOpen);
-static DomeTriggeredPanels domeWaveTrigger(domeWaveIndices, SizeOfArray(domeWaveIndices),
-        DOME_PANEL_OPEN, nullptr);
+static DomeTriggeredPanels domePieTrigger(domePieIndices, SizeOfArray(domePieIndices), &dome_PiesOpen);
+static DomeTriggeredPanels domeWaveTrigger(domeWaveIndices, SizeOfArray(domeWaveIndices), nullptr);
 // Panels driven directly by an analog trigger, applied by domeService().
 static DomeTriggeredPanels* const domePanelTriggers[] = { &domePieTrigger, &domeWaveTrigger };
 
@@ -272,11 +272,25 @@ private:
 // parser unchanged while also passing through domeEstopSniff().
 static DomeCommandSniffStream domeEstopSniffStream(COMMAND_SERIAL);
 
-static inline void domeMove(uint8_t idx, uint16_t pos, uint32_t moveMs, bool wait = false)
+// Servo idx's calibrated closed and open ends (DomeCapi.h). Read from the
+// Capabilities API settings rather than servoDispatch, because the web Servo Tester
+// briefly widens a servo's start and end there to 500-2500 µs while it moves it.
+static void capiServoEnds(uint8_t idx, uint16_t& closedUs, uint16_t& openUs);
+
+// The pulse width `pct` percent of the way from servo idx's closed end to its open end.
+static inline uint16_t domePulse(uint8_t idx, uint8_t pct)
+{
+    uint16_t closedUs, openUs;
+    capiServoEnds(idx, closedUs, openUs);
+    return DomePanelTrigger::pulseFor(pct, closedUs, openUs);
+}
+
+// Moves servo idx to pct percent open (DOME_PANEL_OPEN, DOME_PANEL_CLOSE, ...).
+static inline void domeMove(uint8_t idx, uint8_t pct, uint32_t moveMs, bool wait = false)
 {
     if (domeShouldAbort())
         return;
-    servoDispatch.moveToPulse(idx, moveMs, pos);
+    servoDispatch.moveToPulse(idx, moveMs, domePulse(idx, pct));
     if (wait) {
         // Blocking: move a servo and wait until it actually arrives.
         while (servoDispatch.isActive(idx) && !domeShouldAbort())
@@ -288,28 +302,28 @@ static inline void domeMove(uint8_t idx, uint16_t pos, uint32_t moveMs, bool wai
 // Easing helpers — drive multiple servos with ServoDispatch easing methods.
 // =============================================================================
 static void domeEaseSineInOut(const uint8_t* idx, uint8_t count,
-                              int /*from*/, int to, unsigned int durationMs)
+                              uint8_t /*fromPct*/, uint8_t toPct, unsigned int durationMs)
 {
     if (domeShouldAbort())
         return;
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::SineEaseInOut);
     for (uint8_t i = 0; i < count; i++)
-        servoDispatch.moveToPulse(idx[i], durationMs, (uint16_t)to);
+        servoDispatch.moveToPulse(idx[i], durationMs, domePulse(idx[i], toPct));
     domeWaitTime(durationMs + 50);
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::LinearInterpolation);
 }
 
 static void domeEaseOut(const uint8_t* idx, uint8_t count,
-                        int /*from*/, int to, unsigned int durationMs)
+                        uint8_t /*fromPct*/, uint8_t toPct, unsigned int durationMs)
 {
     if (domeShouldAbort())
         return;
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::SineEaseOut);
     for (uint8_t i = 0; i < count; i++)
-        servoDispatch.moveToPulse(idx[i], durationMs, (uint16_t)to);
+        servoDispatch.moveToPulse(idx[i], durationMs, domePulse(idx[i], toPct));
     domeWaitTime(durationMs + 50);
     for (uint8_t i = 0; i < count; i++)
         servoDispatch.setServoEasingMethod(idx[i], Easing::LinearInterpolation);
@@ -635,8 +649,8 @@ static void domeBloom()
 
     for (uint8_t i = 0; i < 3; i++)
     {
-        domeEaseSineInOut(pies, 4, DOME_PIE_PANEL_OPEN, 1900, 130);
-        domeEaseSineInOut(pies, 4, 1900, DOME_PIE_PANEL_OPEN, 130);
+        domeEaseSineInOut(pies, 4, DOME_PIE_PANEL_OPEN, DOME_PIE_PANEL_FLUTTER, 130);
+        domeEaseSineInOut(pies, 4, DOME_PIE_PANEL_FLUTTER, DOME_PIE_PANEL_OPEN, 130);
     }
 
     domeWaitTime(1000);
@@ -752,8 +766,8 @@ static void domeOverload()
 
     for (uint8_t i = 0; i < count; i++)
     {
-        int pos = random(DOME_PANEL_25_OPEN, DOME_PANEL_50_OPEN + 1);
-        domeMove(panels[i], (uint16_t)pos, DOME_MOVE_OVERLOAD);
+        uint8_t pct = (uint8_t)random(DOME_PANEL_25_OPEN, DOME_PANEL_50_OPEN + 1);
+        domeMove(panels[i], pct, DOME_MOVE_OVERLOAD);
         domeWaitTime(random(400, 900));
     }
 
@@ -1073,7 +1087,8 @@ static void domeAbortCleanup()
 {
     servoSequencer.stop();
     for (uint8_t i = 0; i < SizeOfArray(domeAllPanelIndices); i++)
-        servoDispatch.moveToPulse(domeAllPanelIndices[i], DOME_MOVE_FASTSPEED, DOME_PANEL_CLOSE);
+        servoDispatch.moveToPulse(domeAllPanelIndices[i], DOME_MOVE_FASTSPEED,
+                                  domePulse(domeAllPanelIndices[i], DOME_PANEL_CLOSE));
 
     dome_PiesOpen = false;
     dome_AllOpen  = false;
@@ -1119,11 +1134,10 @@ static void domeApplyPanelTrigger(DomeTriggeredPanels& panels)
     if (!servoSequencer.isFinished())
         domeAbortCleanup();
 
-    uint16_t pulse = DomePanelTrigger::pulseFor(pct, DOME_PANEL_CLOSE, panels.fOpenPulse);
     uint32_t moveMs = DomePanelTrigger::moveTimeFor(fromPct, pct,
             DOME_PANEL_TRIGGER_FULL_TRAVEL_MS, DOME_PANEL_TRIGGER_MIN_MOVE_MS);
     for (uint8_t i = 0; i < panels.fCount; i++)
-        servoDispatch.moveToPulse(panels.fIndices[i], moveMs, pulse);
+        servoDispatch.moveToPulse(panels.fIndices[i], moveMs, domePulse(panels.fIndices[i], pct));
 
     if (panels.fOpenFlag != nullptr)
         *panels.fOpenFlag = (pct > 0);  // e.g. so a following DM:PIES closes them

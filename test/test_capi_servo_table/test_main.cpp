@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "CapiServoTable.h"
+#include "DomePanelTrigger.h"
 #include "capabilities/request.h"
 
 using namespace capabilities;
@@ -144,6 +145,25 @@ static void test_pulse_for_percent_on_a_reversed_servo()
     TEST_ASSERT_EQUAL_UINT16(1800, table->pulseForPercent(1, 50));
 }
 
+// The DM: sequences turn percentages into pulses with DomePanelTrigger::pulseFor and
+// CAPI MOVE with the library's percentToUs: the same percentage must give the same
+// pulse, either way round, at every step.
+static void test_dm_and_capi_percentages_agree()
+{
+    static const uint16_t ends[][2] = {
+        { 1450, 1950 }, { 1550, 2100 }, { 1500, 2025 }, { 2100, 1500 }, { 800, 2200 }, { 1600, 1600 },
+    };
+    for (size_t e = 0; e < sizeof(ends) / sizeof(ends[0]); e++)
+    {
+        ServoRecord r;
+        table->record(0, ServoState::kIdle, r);
+        r.closedUs = ends[e][0];
+        r.openUs = ends[e][1];
+        for (uint8_t pct = 0; pct <= 100; pct++)
+            TEST_ASSERT_EQUAL_UINT16(percentToUs(r, pct), DomePanelTrigger::pulseFor(pct, ends[e][0], ends[e][1]));
+    }
+}
+
 // ---- save / load ---------------------------------------------------------------
 
 static void saved(uint8_t (&blob)[Table::kBlobSize])
@@ -232,6 +252,7 @@ int main(int, char**)
     RUN_TEST(test_reset_all_servos);
     RUN_TEST(test_pulse_for_percent_follows_the_live_ends);
     RUN_TEST(test_pulse_for_percent_on_a_reversed_servo);
+    RUN_TEST(test_dm_and_capi_percentages_agree);
     RUN_TEST(test_save_and_load_round_trip);
     RUN_TEST(test_save_refuses_a_small_buffer);
     RUN_TEST(test_load_rejects_wrong_size_or_header);

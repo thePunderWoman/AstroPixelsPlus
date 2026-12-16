@@ -98,6 +98,14 @@ static void capiApplyAllEnds()
         capiApplyEnds(i);
 }
 
+// The live closed and open ends of servo idx, for the DM: sequences (DomeSequences.h).
+static void capiServoEnds(uint8_t idx, uint16_t& closedUs, uint16_t& openUs)
+{
+    const CapiServoSettings& s = capiServos.settings(idx);
+    closedUs = s.closedUs;
+    openUs = s.openUs;
+}
+
 // Takes the panels from whatever is driving them now, as a DM: command does.
 static void capiPreemptDome()
 {
@@ -232,6 +240,15 @@ static void capiApplyPendingMoves()
 }
 
 #endif  // !USE_I2C_ADDRESS
+
+#ifdef USE_I2C_ADDRESS
+// Slave mode has no servos of its own; the DM: sequences fall back to servoDispatch.
+static void capiServoEnds(uint8_t idx, uint16_t& closedUs, uint16_t& openUs)
+{
+    closedUs = servoDispatch.getStart(idx);
+    openUs = servoDispatch.getEnd(idx);
+}
+#endif
 
 // =============================================================================
 // Commands (CMD): the DM: commands (capiCommandInfo[] in DomeCapiTables.h), for a
