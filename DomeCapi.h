@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------------------------
 // DomeCapi — the dome answers the Capabilities API (CAPI) as board ASTRO.
 //
-// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.2.0). A client such as Amidala
+// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.3.0). A client such as Amidala
 // finds the board with a roll call (CAPI,*,WHO?,<nonce>), reads its servos and commands,
 // and moves and calibrates the servos. Included from AstroPixelsPlus.ino after
 // DomeSequences.h.
@@ -287,6 +287,7 @@ static const capabilities::BoardDescription kCapiDescription = {
 #else
     0,
 #endif
+    CAPI_COMMAND_PREFIXES,
 };
 
 static capabilities::Board* capiBoard = nullptr;

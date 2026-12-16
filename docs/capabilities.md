@@ -5,7 +5,7 @@ panels, holoprojectors and lights itself and runs the `DM:` sequences, so `ASTRO
 only board a client finds in the dome.
 
 AstroPixelsPlus answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI)
-(CAPI), protocol 1, from library v0.2.0. A controller such as Amidala uses it to find the
+(CAPI), protocol 1, from library v0.3.0. A controller such as Amidala uses it to find the
 board, list its servos and commands, and move and calibrate the servos. The spec covers the
 protocol; this page covers what is particular to this board.
 
@@ -17,6 +17,7 @@ protocol; this page covers what is particular to this board.
 | Name | `AstroPixels Dome` |
 | Board type | `ESP32` |
 | Capabilities | `SERVO` (19 servos), `CMD` (the `DM:` commands), `OTA`, `WIFIAP` |
+| Command prefixes | `DM:` `:` `*` `@` `#AP` `~RT`, so a client can route a typed command here. Not `$`: sound is off by default on this board, and another board usually plays it |
 | `firmware` | Latest tag and commit, e.g. `22.10.07+g897e185`, plus `.dirty.HHMM` for a build with uncommitted changes. Written to `capi_build_version.h` by `scripts/build_version.py` on every PlatformIO build. An Arduino IDE or Makefile build reports `unknown` and no date, so use the client's manual re-read after flashing one |
 | `firmware_date` | The build date |
 | `config_rev` | Starts at a random value at each boot, and goes up on every SET and RESET |

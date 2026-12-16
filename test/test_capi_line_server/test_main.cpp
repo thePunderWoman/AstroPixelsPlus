@@ -125,6 +125,28 @@ static void test_discovery_answers_every_line_at_once()
     TEST_ASSERT_EQUAL(0, usbSink->lines.size());  // answered on its own path only
 }
 
+static void test_discovery_lists_the_command_prefixes()
+{
+    BoardDescription withPrefixes = kDescription;
+    withPrefixes.commandPrefixes = "DM: : #AP";
+    Board prefixBoard(withPrefixes, nullptr, nullptr, 42);
+    RecordingSink sink;
+    CapiLineServer server(prefixBoard, sink, fixedDelay);
+    feed(server, "CAPI,ASTRO,CAPS?\r", 0);
+    std::vector<std::string> prefixes;
+    for (size_t i = 0; i < sink.lines.size(); i++)
+    {
+        assertChecksumValid(sink.lines[i]);
+        if (startsWith(sink.lines[i], "CAPI,ASTRO,CAPS,PREFIX,"))
+            prefixes.push_back(sink.lines[i].substr(23, sink.lines[i].size() - 23 - 3));
+    }
+    TEST_ASSERT_EQUAL(3, prefixes.size());
+    TEST_ASSERT_EQUAL_STRING("DM:", prefixes[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(":", prefixes[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("#AP", prefixes[2].c_str());
+    TEST_ASSERT_TRUE(startsWith(sink.lines.back(), "CAPI,ASTRO,CAPS,END*"));
+}
+
 static void test_unsupported_capability_gets_an_error()
 {
     feed(*serial2, "CAPI,ASTRO,SERVO,LIST?\r", 0);
@@ -213,6 +235,7 @@ int main(int, char**)
     RUN_TEST(test_roll_call_delay_survives_millis_wrap);
     RUN_TEST(test_a_nonce_on_two_paths_is_answered_once_on_the_first);
     RUN_TEST(test_discovery_answers_every_line_at_once);
+    RUN_TEST(test_discovery_lists_the_command_prefixes);
     RUN_TEST(test_unsupported_capability_gets_an_error);
     RUN_TEST(test_a_stopped_move_is_refused_with_stopped);
     RUN_TEST(test_marcduino_commands_get_no_answer);
