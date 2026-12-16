@@ -1,8 +1,12 @@
-# Capabilities API on the AstroPixels dome
+# Capabilities API on AstroPixelsPlus
 
-The dome answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI)
+AstroPixelsPlus is the dome controller: there is no separate dome board. It drives the dome
+panels, holoprojectors and lights itself and runs the `DM:` sequences, so `ASTRO` is the
+only board a client finds in the dome.
+
+AstroPixelsPlus answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI)
 (CAPI), protocol 1, from library v0.1.0. A controller such as Amidala uses it to find the
-dome, list its servos and commands, and move and calibrate the servos. The spec covers the
+board, list its servos and commands, and move and calibrate the servos. The spec covers the
 protocol; this page covers what is particular to this board.
 
 ## The board

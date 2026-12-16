@@ -62,7 +62,7 @@ The Serial2 TTL header is by default a Marcduino serial command receiver running
 
 # Capabilities API
 
-The dome answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI) as board `ASTRO`, so a controller such as Amidala can find it, list its servos and `DM:` commands, and move and calibrate the servos. See [docs/capabilities.md](docs/capabilities.md).
+AstroPixelsPlus, the dome controller, answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI) as board `ASTRO`, so a controller such as Amidala can find it, list its servos and `DM:` commands, and move and calibrate the servos. See [docs/capabilities.md](docs/capabilities.md).
 
 # Marcduino Commands Supported
 
