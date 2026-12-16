@@ -133,6 +133,50 @@ static void test_unsupported_capability_gets_an_error()
                              serial2Sink->lines[0].c_str());
 }
 
+// A servo handler whose motion is held by the board's own stop, as DomeCapi.h's is
+// during DM:ESTOP.
+class StoppedServos : public ServoHandler
+{
+public:
+    uint8_t servoCount() override { return 1; }
+    void servoRecord(uint8_t index, ServoRecord& r) override
+    {
+        r.index = index;
+        r.channel = Span::of("P1");
+        r.group = Span::of("Dome/Panels");
+        r.legacyMask = 0;
+        r.flags = Span::of("P");
+        r.closedUs = 1400;
+        r.openUs = 2100;
+        r.speedMs = 150;
+        r.hasAccel = false;
+        r.accel = 0;
+        r.state = ServoState::kIdle;
+        r.label = Span::of("Door 1");
+    }
+    Result setServo(uint8_t, const Request&) override { return Result::success(); }
+    Result moveServo(uint8_t, const ServoMove&) override { return Result::failure(ErrorReason::kStopped); }
+    Result homeServos() override { return Result::failure(ErrorReason::kStopped); }
+    Result relaxServos(uint8_t) override { return Result::success(); }
+    Result resetServos(uint8_t) override { return Result::success(); }
+    Result saveServos() override { return Result::success(); }
+};
+
+static void test_a_stopped_move_is_refused_with_stopped()
+{
+    StoppedServos servos;
+    Board stoppedBoard(kDescription, &servos, nullptr, 1);
+    RecordingSink sink;
+    CapiLineServer server(stoppedBoard, sink, fixedDelay);
+    feed(server, "CAPI,ASTRO,SERVO,MOVE,0,50%\rCAPI,ASTRO,SERVO,HOME\rCAPI,ASTRO,SERVO,RELAX,0\r", 0);
+    TEST_ASSERT_EQUAL(3, sink.lines.size());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[0], "CAPI,ASTRO,SERVO,ERR,MOVE,0,stopped*"), sink.lines[0].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[1], "CAPI,ASTRO,SERVO,ERR,HOME,-,stopped*"), sink.lines[1].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[2], "CAPI,ASTRO,SERVO,OK,RELAX,0*"), sink.lines[2].c_str());
+    for (size_t i = 0; i < sink.lines.size(); i++)
+        assertChecksumValid(sink.lines[i]);
+}
+
 // ---- lines that aren't for this board -----------------------------------------
 
 static void test_marcduino_commands_get_no_answer()
@@ -170,6 +214,7 @@ int main(int, char**)
     RUN_TEST(test_a_nonce_on_two_paths_is_answered_once_on_the_first);
     RUN_TEST(test_discovery_answers_every_line_at_once);
     RUN_TEST(test_unsupported_capability_gets_an_error);
+    RUN_TEST(test_a_stopped_move_is_refused_with_stopped);
     RUN_TEST(test_marcduino_commands_get_no_answer);
     RUN_TEST(test_another_boards_request_gets_no_answer);
     RUN_TEST(test_a_bad_checksum_gets_no_answer);

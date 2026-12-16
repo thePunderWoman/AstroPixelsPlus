@@ -5,7 +5,7 @@ panels, holoprojectors and lights itself and runs the `DM:` sequences, so `ASTRO
 only board a client finds in the dome.
 
 AstroPixelsPlus answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI)
-(CAPI), protocol 1, from library v0.1.0. A controller such as Amidala uses it to find the
+(CAPI), protocol 1, from library v0.2.0. A controller such as Amidala uses it to find the
 board, list its servos and commands, and move and calibrate the servos. The spec covers the
 protocol; this page covers what is particular to this board.
 
@@ -77,7 +77,7 @@ PCA9685 pin number: `P1`–`P16` on the first board, `P17` and up on the second.
   move starts once that is done. A panel at 0 % or 100 % just moves to its end: the dome
   has no lights or state tied to a single panel.
 - **During an emergency stop** (`DM:ESTOP`, until `DM:RESET`) MOVE and HOME get
-  `ERR ... readonly`. The spec has no reason for "stopped" yet.
+  `ERR ... stopped`. RELAX and SET still work.
 - **State** is `moving` during a move and `idle` otherwise. The PCA9685 driver turns a
   servo's pulse off when its move ends, so the dome never reports `held`.
 
