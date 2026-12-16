@@ -44,6 +44,27 @@ static void test_holos_are_managed_and_panels_are_not()
     }
 }
 
+// CAPS,PREFIX lines: at most kMaxPrefixes, each 1-8 printable characters with no comma.
+static void test_command_prefixes_are_valid()
+{
+    const char* p = CAPI_COMMAND_PREFIXES;
+    uint8_t count = 0;
+    while (*p)
+    {
+        const char* end = strchr(p, ' ');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        Span prefix = Span::of(p, len);
+        TEST_ASSERT_TRUE(isValidText(prefix, 1, kMaxPrefixLength));
+        TEST_ASSERT_FALSE(prefix.contains(','));
+        count++;
+        p += len;
+        if (*p == ' ')
+            p++;
+    }
+    TEST_ASSERT_EQUAL_UINT8(6, count);
+    TEST_ASSERT_TRUE(count <= kMaxPrefixes);
+}
+
 static void test_command_entries_are_valid()
 {
     TEST_ASSERT_TRUE(COUNT(capiCommandInfo) <= kMaxIndex + 1);
@@ -71,6 +92,7 @@ int main(int, char**)
     RUN_TEST(test_servo_entries_are_valid);
     RUN_TEST(test_channels_are_unique);
     RUN_TEST(test_holos_are_managed_and_panels_are_not);
+    RUN_TEST(test_command_prefixes_are_valid);
     RUN_TEST(test_command_entries_are_valid);
     RUN_TEST(test_commands_are_unique);
     return UNITY_END();

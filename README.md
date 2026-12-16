@@ -29,7 +29,7 @@ https://github.com/reeltwo/AstroPixelsPlus/wiki
 Arduino IDE: https://www.arduino.cc/en/Main/Software  (1.8.13 or higher)
 NeoPixels: https://github.com/adafruit/Adafruit_NeoPixel/releases (1.10.5 or higher)
 Reeltwo: https://github.com/reeltwo/Reeltwo/releases  (1.1 or higher)
-CapabilitiesAPI: https://github.com/PunderWorks/CapabilitiesAPI/releases  (v0.2.0)
+CapabilitiesAPI: https://github.com/PunderWorks/CapabilitiesAPI/releases  (v0.3.0)
 
 **********
 

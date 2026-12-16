@@ -45,6 +45,12 @@ static CapiServoInfo capiServoInfo[] = {
     { "P22", CAPI_GROUP_HOLOS,  "Rear Holo Horizontal",   0, true,  false, 0, 0, kCapiDefaultSpeedMs },
 };
 
+// The command prefixes the board acts on, which discovery reports (CAPS,PREFIX) so a
+// client can route a typed command line here. Every Marcduino prefix this firmware
+// handles except $ (sound): sound is off by default on this board, and another board
+// usually plays it. Separated by spaces.
+#define CAPI_COMMAND_PREFIXES "DM: : * @ #AP ~RT"
+
 struct CapiCommandInfo
 {
     const char* command;
