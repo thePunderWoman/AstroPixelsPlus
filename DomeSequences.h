@@ -237,8 +237,12 @@ static void domeEstopSniff(char ch)
     }
 }
 
+// Hands each byte read from COMMAND_SERIAL to the Capabilities API reader (DomeCapi.h).
+static void capiFeedSerial2(char ch);
+
 // Transparent Stream wrapper: passes every byte through to the real stream
-// unchanged, while feeding a copy of each read byte to domeEstopSniff().
+// unchanged, while feeding a copy of each read byte to domeEstopSniff() and to
+// the Capabilities API reader.
 class DomeCommandSniffStream : public Stream
 {
 public:
@@ -252,7 +256,10 @@ public:
     {
         int ch = fUpstream.read();
         if (ch != -1)
+        {
             domeEstopSniff((char)ch);
+            capiFeedSerial2((char)ch);
+        }
         return ch;
     }
 

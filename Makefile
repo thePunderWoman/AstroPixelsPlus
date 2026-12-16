@@ -11,6 +11,7 @@ GITHUB_REPOS= \
 reeltwo/Reeltwo \
 adafruit/Adafruit_NeoPixel \
 FastLED/FastLED \
-DFRobot/DFRobotDFPlayerMini
+DFRobot/DFRobotDFPlayerMini \
+PunderWorks/CapabilitiesAPI
 
 include ../Arduino.mk

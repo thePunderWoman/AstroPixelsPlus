@@ -464,6 +464,7 @@ bool numberparams(const char *cmd, uint8_t &argcount, int32_t *args, uint8_t max
 #include "MarcduinoPanel.h"
 #include "MarcduinoPSI.h"
 #include "DomeSequences.h"
+#include "DomeCapi.h"
 
 ////////////////////////////////
 
@@ -609,6 +610,9 @@ void setup()
     {
         DEBUG_PRINTLN("Failed to init prefs");
     }
+    // Capabilities API: load the saved servo settings into servoDispatch before
+    // anything moves a servo (DomeCapi.h).
+    capiSetup();
 #ifdef USE_WIFI
     wifiEnabled = wifiActive = preferences.getBool(PREFERENCE_WIFI_ENABLED, WIFI_ENABLED);
     remoteEnabled = remoteActive = preferences.getBool(PREFERENCE_REMOTE_ENABLED, REMOTE_ENABLED);
@@ -617,6 +621,9 @@ void setup()
 
     if (preferences.getBool(PREFERENCE_MARCSERIAL_ENABLED, MARC_SERIAL_ENABLED))
     {
+        // Room for a whole Capabilities API list reply (CMD,LIST? is about 3.6 KB), so
+        // answering one doesn't block the main loop while 9600 baud drains it.
+        COMMAND_SERIAL.setTxBufferSize(CAPI_SERIAL_TX_BUFFER);
         COMMAND_SERIAL.begin(preferences.getInt(PREFERENCE_MARCSERIAL2, MARC_SERIAL2_BAUD_RATE), SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
         // if (preferences.getBool(PREFERENCE_MARCSERIAL_PASS, MARC_SERIAL_PASS))
 
@@ -1110,6 +1117,7 @@ void mainLoop()
 {
     AnimatedEvent::process();
     domeService();  // runs dome sequences requested by DM: commands (DomeSequences.h)
+    capiService();  // makes Capabilities API servo moves once the dome is idle (DomeCapi.h)
     sMarcSound.idle();
 #ifdef USE_MENUS
     sDisplay.process();
@@ -1119,6 +1127,7 @@ void mainLoop()
     {
 
         int ch = Serial.read();
+        capiFeedUsb((char)ch);  // CAPI requests typed into USB are answered on USB
         // ================================================================
         if (preferences.getBool(PREFERENCE_MARCSERIAL_PASS, MARC_SERIAL_PASS))
         {
