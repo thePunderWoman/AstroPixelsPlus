@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------------------------
 // DomeCapi — the dome answers the Capabilities API (CAPI) as board ASTRO.
 //
-// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.1.0). A client such as Amidala
+// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.2.0). A client such as Amidala
 // finds the board with a roll call (CAPI,*,WHO?,<nonce>), reads its servos and commands,
 // and moves and calibrates the servos. Included from AstroPixelsPlus.ino after
 // DomeSequences.h.
@@ -128,7 +128,7 @@ public:
     capabilities::Result moveServo(uint8_t index, const capabilities::ServoMove& move) override
     {
         if (dome_eStopActive)
-            return capabilities::Result::failure(capabilities::ErrorReason::kReadonly);
+            return capabilities::Result::failure(capabilities::ErrorReason::kStopped);
         capiPendingMoves[index] = CapiPendingMove { true, move.us, move.hasMs, move.ms };
         capiPreemptDome();
         return capabilities::Result::success();
@@ -137,7 +137,7 @@ public:
     capabilities::Result homeServos() override
     {
         if (dome_eStopActive)
-            return capabilities::Result::failure(capabilities::ErrorReason::kReadonly);
+            return capabilities::Result::failure(capabilities::ErrorReason::kStopped);
         for (uint8_t i = 0; i < kCapiServoCount; i++)
         {
             if (!capiServos.info(i).managed)
