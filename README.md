@@ -29,6 +29,7 @@ https://github.com/reeltwo/AstroPixelsPlus/wiki
 Arduino IDE: https://www.arduino.cc/en/Main/Software  (1.8.13 or higher)
 NeoPixels: https://github.com/adafruit/Adafruit_NeoPixel/releases (1.10.5 or higher)
 Reeltwo: https://github.com/reeltwo/Reeltwo/releases  (1.1 or higher)
+CapabilitiesAPI: https://github.com/PunderWorks/CapabilitiesAPI/releases  (v0.1.0)
 
 **********
 
@@ -58,6 +59,10 @@ The Serial2 TTL header is by default a Marcduino serial command receiver running
 ## #APZERO - Clear All Preference including WiFi Settings
 
 ## #APRESTART - Restart AstroPixels
+
+# Capabilities API
+
+The dome answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI) as board `ASTRO`, so a controller such as Amidala can find it, list its servos and `DM:` commands, and move and calibrate the servos. See [docs/capabilities.md](docs/capabilities.md).
 
 # Marcduino Commands Supported
 

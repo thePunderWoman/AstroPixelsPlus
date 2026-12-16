@@ -677,15 +677,35 @@ loadServos();
 )JS"),
 };
 
+// A label as a JSON string body. CAPI labels may contain " and \ (DomeCapi.h).
+static String servoTesterJsonText(const char* text)
+{
+    String s;
+    for (const char* p = text; *p; p++)
+    {
+        if (*p == '"' || *p == '\\')
+            s += '\\';
+        s += *p;
+    }
+    return s;
+}
+
+// Reports each panel's live ends: the ones in servoDispatch, which are the
+// Capabilities API settings (saved ones after a CAPI SAVE), not servoSettings[].
 WAPI servoListAPI("/api/servolist", [](Print& out, String query) {
     String json = "[";
     for (uint8_t i = 0; i < kServoTesterCount; i++)
     {
         if (i) json += ",";
-        json += "{\"name\":\"" + String(kServoTesterNames[i]) + "\"";
-        json += ",\"pin\":" + String((int)pgm_read_word(&servoSettings[i].pinNum));
-        json += ",\"start\":" + String((int)pgm_read_word(&servoSettings[i].startPulse));
-        json += ",\"end\":" + String((int)pgm_read_word(&servoSettings[i].endPulse));
+#ifndef USE_I2C_ADDRESS
+        const char* name = capiServos.settings(i).label;
+#else
+        const char* name = kServoTesterNames[i];
+#endif
+        json += "{\"name\":\"" + servoTesterJsonText(name) + "\"";
+        json += ",\"pin\":" + String((int)servoDispatch.getPin(i));
+        json += ",\"start\":" + String((int)servoDispatch.getStart(i));
+        json += ",\"end\":" + String((int)servoDispatch.getEnd(i));
         json += "}";
     }
     json += "]";
