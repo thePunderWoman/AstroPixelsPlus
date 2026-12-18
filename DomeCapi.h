@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------------------------
 // DomeCapi — the dome answers the Capabilities API (CAPI) as board ASTRO.
 //
-// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.3.0). A client such as Amidala
+// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.4.0). A client such as Amidala
 // finds the board with a roll call (CAPI,*,WHO?,<nonce>), reads its servos and commands,
 // and moves and calibrates the servos. Included from AstroPixelsPlus.ino after
 // DomeSequences.h.
@@ -23,7 +23,7 @@
 // servos are managed (flag M): the holo code animates them, so CAPI lists but never
 // moves them.
 //
-// Moves. The newest command wins, as for DM: commands: a MOVE or HOME is recorded, the
+// Moves. The newest command wins, as for DM: commands: a MOVE, MOVES or HOME is recorded, the
 // running sequence or trigger is preempted, and capiService() makes the move once the
 // dome is idle (after any cleanup the cancelled sequence owes).
 //-----------------------------------------------------------------------------------------------
@@ -32,6 +32,7 @@
 #include <CapabilitiesAPI.h>
 
 #include "CapiLineServer.h"
+#include "CapiServoMoves.h"
 #include "CapiServoTable.h"
 #include "DomeCapiTables.h"
 
@@ -65,15 +66,16 @@ static_assert(SizeOfArray(capiServoInfo) == SizeOfArray(servoSettings),
 static const uint8_t kCapiServoCount = SizeOfArray(capiServoInfo);
 static CapiServoTable<kCapiServoCount> capiServos(capiServoInfo);
 
-// A MOVE or HOME waiting for the dome to be idle. capiService() makes it.
-struct CapiPendingMove
-{
-    bool pending;
-    uint16_t us;
-    bool hasMs;
-    uint16_t ms;
+// MOVE, MOVES or HOME entries waiting for the dome to be idle. capiService() makes them.
+static CapiServoMoveQueue<kCapiServoCount> capiPendingMoves;
+
+static const CapiEasingTable<Easing::Method> kCapiEasingMethods = {
+    Easing::LinearInterpolation,
+    Easing::QuadraticEaseIn,
+    Easing::QuadraticEaseOut,
+    Easing::QuadraticEaseInOut,
+    Easing::BounceEaseOut,
 };
-static CapiPendingMove capiPendingMoves[kCapiServoCount];
 
 // Where a servo really is after a SET. Changing an end through servoDispatch resets
 // the library's idea of the servo's position to its start pulse, so the next CAPI move
@@ -120,7 +122,7 @@ public:
 
     void servoRecord(uint8_t index, capabilities::ServoRecord& record) override
     {
-        capabilities::ServoState state = (servoDispatch.isActive(index) || capiPendingMoves[index].pending) ?
+        capabilities::ServoState state = (servoDispatch.isActive(index) || capiPendingMoves.isPending(index)) ?
             capabilities::ServoState::kMoving : capabilities::ServoState::kIdle;
         capiServos.record(index, state, record);
     }
@@ -135,24 +137,26 @@ public:
 
     capabilities::Result moveServo(uint8_t index, const capabilities::ServoMove& move) override
     {
-        if (dome_eStopActive)
-            return capabilities::Result::failure(capabilities::ErrorReason::kStopped);
-        capiPendingMoves[index] = CapiPendingMove { true, move.us, move.hasMs, move.ms };
-        capiPreemptDome();
-        return capabilities::Result::success();
+        capabilities::Result result = capiPendingMoves.queueMove(index, move, capiServos, dome_eStopActive);
+        if (result.ok)
+            capiPreemptDome();
+        return result;
+    }
+
+    capabilities::Result moveServos(uint32_t mask, const capabilities::ServoMove& move) override
+    {
+        capabilities::Result result = capiPendingMoves.queueMoves(mask, move, capiServos, dome_eStopActive);
+        if (result.ok)
+            capiPreemptDome();
+        return result;
     }
 
     capabilities::Result homeServos() override
     {
-        if (dome_eStopActive)
-            return capabilities::Result::failure(capabilities::ErrorReason::kStopped);
-        for (uint8_t i = 0; i < kCapiServoCount; i++)
-        {
-            if (!capiServos.info(i).managed)
-                capiPendingMoves[i] = CapiPendingMove { true, capiServos.settings(i).closedUs, false, 0 };
-        }
-        capiPreemptDome();
-        return capabilities::Result::success();
+        capabilities::Result result = capiPendingMoves.queueHome(capiServos, dome_eStopActive);
+        if (result.ok)
+            capiPreemptDome();
+        return result;
     }
 
     capabilities::Result relaxServos(uint8_t index) override
@@ -161,7 +165,7 @@ public:
         {
             if ((index == capabilities::kAllItems || index == i) && !capiServos.info(i).managed)
             {
-                capiPendingMoves[i].pending = false;
+                capiPendingMoves.clear(i);
                 servoDispatch.disable(i);
             }
         }
@@ -192,16 +196,12 @@ static void capiApplyPendingMoves()
 {
     if (domeScheduler.running())
         return;
-    bool any = false;
-    for (uint8_t i = 0; i < kCapiServoCount; i++)
-        any = any || capiPendingMoves[i].pending;
-    if (!any)
+    if (!capiPendingMoves.anyPending())
         return;
     if (dome_eStopActive)
     {
         // ESTOP arrived after the move was accepted: it wins.
-        for (uint8_t i = 0; i < kCapiServoCount; i++)
-            capiPendingMoves[i].pending = false;
+        capiPendingMoves.clearAll();
         return;
     }
     // A DM:WAVE-style servoSequencer animation may still be playing; stop it so it
@@ -212,10 +212,9 @@ static void capiApplyPendingMoves()
     uint32_t longestMs = 0;
     for (uint8_t i = 0; i < kCapiServoCount; i++)
     {
-        CapiPendingMove& m = capiPendingMoves[i];
-        if (!m.pending)
+        CapiPendingMove m;
+        if (!capiPendingMoves.take(i, m))
             continue;
-        m.pending = false;
         // Use the position saved at a SET only if nothing has moved the servo since:
         // the library then still reports it at its start pulse.
         uint16_t from = servoDispatch.currentPos(i);
@@ -225,18 +224,16 @@ static void capiApplyPendingMoves()
         capabilities::ServoRecord r;
         capiServos.record(i, capabilities::ServoState::kIdle, r);
         uint16_t ms = m.hasMs ? m.ms : capabilities::moveDurationMs(r, from, m.us, r.speedMs);
+        servoDispatch.setServoEasingMethod(i, capiMapEasing(m.easing, kCapiEasingMethods));
         servoDispatch.moveToPulse(i, 0, ms, from, m.us);
         if (ms > longestMs)
             longestMs = ms;
     }
-    // A cancelled sequence's cleanup schedules a release of every panel; push it past
-    // these moves so it doesn't cut them short.
-    if (dome_releasePanelsWhenIdle)
-    {
-        uint32_t releaseAt = millis() + longestMs + 400;
-        if ((long)(releaseAt - dome_releasePanelsAt) > 0)
-            dome_releasePanelsAt = releaseAt;
-    }
+    // Relax the PCA9685 panels once the longest CAPI move has settled (and push any
+    // earlier release from a cancelled sequence past these moves).
+    dome_releasePanelsAt = capiNextIdleReleaseAt(millis(), longestMs, kCapiIdleReleaseSettleMs,
+                                                 dome_releasePanelsWhenIdle, dome_releasePanelsAt);
+    dome_releasePanelsWhenIdle = true;
 }
 
 #endif  // !USE_I2C_ADDRESS
