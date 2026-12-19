@@ -38,7 +38,7 @@
 // Replace with your network credentials
 #ifdef USE_WIFI
 #define REMOTE_ENABLED true // default disabled
-#define WIFI_ENABLED true   // default enabled
+#define WIFI_ENABLED false  // default disabled; toggle at runtime via CAPI WIFIAP or persistently via #APWIFI1
 // Set these to your desired WiFi credentials.
 #define WIFI_AP_NAME "AstroPixels"
 #define WIFI_AP_PASSPHRASE "Astromech"
@@ -469,17 +469,134 @@ bool numberparams(const char *cmd, uint8_t &argcount, int32_t *args, uint8_t max
 ////////////////////////////////
 
 #ifdef USE_WIFI
-WifiAccess wifiAccess;
+class AstroWifiAccess : public WifiAccess
+{
+public:
+    bool isSoftApActive() const
+    {
+        return fWifiActive && fWifiSoftAP && ((WiFi.getMode() & WIFI_MODE_AP) != 0);
+    }
+
+    bool startSoftAp(const String& ssid, const String& pass)
+    {
+        fWifiAP = ssid;
+        fWifiPassword = pass;
+        fWifiSoftAP = true;
+        fWifiEnabled = true;
+        if (!WiFi.softAP(fWifiAP.c_str(), fWifiPassword.length() > 0 ? fWifiPassword.c_str() : nullptr))
+        {
+            fWifiEnabled = false;
+            return false;
+        }
+        fWifiActive = true;
+        notifyConnected();
+        return true;
+    }
+
+    void stopSoftAp()
+    {
+        fWifiEnabled = false;
+        fWifiActive = false;
+        notifyDisconnected();
+        // Note: on Arduino-ESP32 2.0.5, softAPdisconnect(true) clears AP config and
+        // calls enableAP(false) (APSTA->STA or AP->OFF), though its return value is
+        // inverted/unreliable when disabling AP.
+        WiFi.softAPdisconnect(true);
+    }
+};
+
+AstroWifiAccess wifiAccess;
 bool wifiEnabled;
-bool wifiActive;
+volatile bool wifiActive;
 bool remoteEnabled;
 bool remoteActive;
+SemaphoreHandle_t wifiMutex;
 TaskHandle_t eventTask;
-bool otaInProgress;
+volatile bool otaInProgress;
 #endif
 
 #ifdef USE_WIFI_MARCDUINO
 WifiMarcduinoReceiver wifiMarcduinoReceiver(wifiAccess);
+#endif
+
+#ifdef USE_WIFI
+class AstroWifiApBackend : public CapiWifiApBackend
+{
+public:
+    bool isApActive() const override
+    {
+        return wifiAccess.isSoftApActive();
+    }
+
+    bool isOtaInProgress() const override
+    {
+        return otaInProgress;
+    }
+
+    void readConfiguredSsid(char* out, size_t capacity) const override
+    {
+        if (capacity == 0)
+            return;
+        String ssid = wifiAccess.isSoftApActive()
+            ? wifiAccess.getWifiAP()
+            : preferences.getString(PREFERENCE_WIFI_SSID, WIFI_AP_NAME);
+        snprintf(out, capacity, "%s", ssid.c_str());
+    }
+
+    void readActiveIp(char* out, size_t capacity) const override
+    {
+        if (capacity == 0)
+            return;
+        IPAddress ip = WiFi.softAPIP();
+        if (ip == IPAddress(0, 0, 0, 0))
+            out[0] = '\0';
+        else
+            snprintf(out, capacity, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+    }
+
+    bool startAp() override
+    {
+        if (wifiMutex == nullptr || xSemaphoreTake(wifiMutex, pdMS_TO_TICKS(500)) != pdTRUE)
+            return false;
+#ifdef USE_WIFI_MARCDUINO
+        wifiMarcduinoReceiver.setEnabled(preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
+#endif
+        bool ok = wifiAccess.startSoftAp(
+            preferences.getString(PREFERENCE_WIFI_SSID, WIFI_AP_NAME),
+            preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE));
+        if (ok)
+        {
+            wifiActive = true;
+        }
+        else
+        {
+#ifdef USE_WIFI_MARCDUINO
+            wifiMarcduinoReceiver.setEnabled(false);
+#endif
+        }
+        xSemaphoreGive(wifiMutex);
+        return ok;
+    }
+
+    void stopAp() override
+    {
+        wifiActive = false;
+        if (wifiMutex == nullptr || xSemaphoreTake(wifiMutex, pdMS_TO_TICKS(500)) != pdTRUE)
+        {
+            wifiAccess.stopSoftAp();
+#ifdef USE_WIFI_MARCDUINO
+            wifiMarcduinoReceiver.setEnabled(false);
+#endif
+            return;
+        }
+        wifiAccess.stopSoftAp();
+#ifdef USE_WIFI_MARCDUINO
+        wifiMarcduinoReceiver.setEnabled(false);
+#endif
+        xSemaphoreGive(wifiMutex);
+    }
+};
+static AstroWifiApBackend astroWifiApBackend;
 #endif
 
 ////////////////////////////////
@@ -687,10 +804,11 @@ void setup()
     // { 22, 800, 2200, HOLO_HSERVO },                /* 18: horizontal rear holo */
 
 #ifdef USE_WIFI
+    wifiMutex = xSemaphoreCreateMutex();
     if (remoteEnabled)
     {
 #ifdef USE_SMQ
-        WiFi.mode(WIFI_MODE_APSTA);
+        WiFi.mode(WIFI_STA);
         if (SMQ::init(preferences.getString(PREFERENCE_REMOTE_HOSTNAME, SMQ_HOSTNAME),
                       preferences.getString(PREFERENCE_REMOTE_SECRET, SMQ_SECRET)))
         {
@@ -780,88 +898,84 @@ void setup()
         }
 #endif
     }
-    if (wifiEnabled)
-    {
 #ifdef USE_WIFI_WEB
-        // In preparation for adding WiFi settings web page
-        wifiAccess.setNetworkCredentials(
-            preferences.getString(PREFERENCE_WIFI_SSID, WIFI_AP_NAME),
-            preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE),
-            preferences.getBool(PREFERENCE_WIFI_AP, WIFI_ACCESS_POINT),
-            preferences.getBool(PREFERENCE_WIFI_ENABLED, WIFI_ENABLED));
+    // Always configure WiFi credentials and callbacks so runtime CAPI WIFIAP,ON works
+    // even when WiFi starts disabled at boot.
+    wifiAccess.setNetworkCredentials(
+        preferences.getString(PREFERENCE_WIFI_SSID, WIFI_AP_NAME),
+        preferences.getString(PREFERENCE_WIFI_PASS, WIFI_AP_PASSPHRASE),
+        preferences.getBool(PREFERENCE_WIFI_AP, WIFI_ACCESS_POINT),
+        wifiEnabled);
 #ifdef USE_WIFI_MARCDUINO
-        wifiMarcduinoReceiver.setEnabled(preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
-        if (wifiMarcduinoReceiver.enabled())
-        {
-            wifiMarcduinoReceiver.setCommandHandler([](const char *cmd)
-                                                    {
-                printf("cmd: %s\n", cmd);
+    wifiMarcduinoReceiver.setCommandHandler([](const char *cmd)
+                                            {
+        printf("cmd: %s\n", cmd);
 #ifdef USE_WIFI_WEB
-                webConsoleLog(String("[WiFi] ") + cmd);
+        webConsoleLog(String("[WiFi] ") + cmd);
 #endif
-                Marcduino::processCommand(player, cmd);
-                if (preferences.getBool(PREFERENCE_MARCWIFI_SERIAL_PASS, MARC_WIFI_SERIAL_PASS))
-                {
-                    COMMAND_SERIAL.print(cmd); COMMAND_SERIAL.print('\r');
-                } });
-        }
+        Marcduino::processCommand(player, cmd);
+        if (preferences.getBool(PREFERENCE_MARCWIFI_SERIAL_PASS, MARC_WIFI_SERIAL_PASS))
+        {
+            COMMAND_SERIAL.print(cmd); COMMAND_SERIAL.print('\r');
+        } });
+    wifiMarcduinoReceiver.setEnabled(wifiEnabled && preferences.getBool(PREFERENCE_MARCWIFI_ENABLED, MARC_WIFI_ENABLED));
 #endif
-        wifiAccess.notifyWifiConnected([](WifiAccess &wifi)
-                                       {
-                                           Serial.print("Connect to http://");
-                                           Serial.println(wifi.getIPAddress());
+    wifiAccess.notifyWifiConnected([](WifiAccess &wifi)
+                                   {
+                                       Serial.print("Connect to http://");
+                                       Serial.println(wifi.getIPAddress());
 #ifdef USE_MDNS
-                                           // No point in setting up mDNS if R2 is the access point
-                                           if (!wifi.isSoftAP())
+                                       // No point in setting up mDNS if R2 is the access point
+                                       if (!wifi.isSoftAP())
+                                       {
+                                           String mac = wifi.getMacAddress();
+                                           String hostName = mac.substring(mac.length() - 5, mac.length());
+                                           hostName.remove(2, 1);
+                                           hostName = String(WIFI_AP_NAME) + String("-") + hostName;
+                                           if (webServer.enabled())
                                            {
-                                               String mac = wifi.getMacAddress();
-                                               String hostName = mac.substring(mac.length() - 5, mac.length());
-                                               hostName.remove(2, 1);
-                                               hostName = String(WIFI_AP_NAME) + String("-") + hostName;
-                                               if (webServer.enabled())
+                                               Serial.print("Host name: ");
+                                               Serial.println(hostName);
+                                               if (!MDNS.begin(hostName.c_str()))
                                                {
-                                                   Serial.print("Host name: ");
-                                                   Serial.println(hostName);
-                                                   if (!MDNS.begin(hostName.c_str()))
-                                                   {
-                                                       DEBUG_PRINTLN("Error setting up MDNS responder!");
-                                                   }
+                                                   DEBUG_PRINTLN("Error setting up MDNS responder!");
                                                }
                                            }
+                                       }
 #endif
-                                       });
+                                   });
 #endif
 #ifdef USE_OTA
-        ArduinoOTA.onStart([]()
-                           {
-            String type;
-            if (ArduinoOTA.getCommand() == U_FLASH)
-            {
-                type = "sketch";
-            }
-            else // U_SPIFFS
-            {
-                type = "filesystem";
-            }
-            DEBUG_PRINTLN("OTA START"); })
-            .onEnd([]()
-                   { DEBUG_PRINTLN("OTA END"); })
-            .onProgress([](unsigned int progress, unsigned int total)
-                        {
-                            // float range = (float)progress / (float)total;
-                        })
-            .onError([](ota_error_t error)
-                     {
-            String desc;
-            if (error == OTA_AUTH_ERROR) desc = "Auth Failed";
-            else if (error == OTA_BEGIN_ERROR) desc = "Begin Failed";
-            else if (error == OTA_CONNECT_ERROR) desc = "Connect Failed";
-            else if (error == OTA_RECEIVE_ERROR) desc = "Receive Failed";
-            else if (error == OTA_END_ERROR) desc = "End Failed";
-            else desc = "Error: "+String(error);
-            DEBUG_PRINTLN(desc); });
+    ArduinoOTA.onStart([]()
+                       {
+        String type;
+        if (ArduinoOTA.getCommand() == U_FLASH)
+        {
+            type = "sketch";
+        }
+        else // U_SPIFFS
+        {
+            type = "filesystem";
+        }
+        DEBUG_PRINTLN("OTA START"); })
+        .onEnd([]()
+               { DEBUG_PRINTLN("OTA END"); })
+        .onProgress([](unsigned int progress, unsigned int total)
+                    {
+                        // float range = (float)progress / (float)total;
+                    })
+        .onError([](ota_error_t error)
+                 {
+        String desc;
+        if (error == OTA_AUTH_ERROR) desc = "Auth Failed";
+        else if (error == OTA_BEGIN_ERROR) desc = "Begin Failed";
+        else if (error == OTA_CONNECT_ERROR) desc = "Connect Failed";
+        else if (error == OTA_RECEIVE_ERROR) desc = "Receive Failed";
+        else if (error == OTA_END_ERROR) desc = "End Failed";
+        else desc = "Error: "+String(error);
+        DEBUG_PRINTLN(desc); });
 #endif
-    }
+    capiSetWifiApBackend(&astroWifiApBackend);
 #endif
 #ifdef USE_WIFI_WEB
     // For safety we will stop the motors if the web client is connected
@@ -1157,14 +1271,19 @@ void eventLoopTask(void *)
 {
     for (;;)
     {
-        if (wifiActive)
+        if (wifiActive && wifiMutex != nullptr &&
+            xSemaphoreTake(wifiMutex, pdMS_TO_TICKS(10)) == pdTRUE)
         {
+            if (wifiActive)
+            {
 #ifdef USE_OTA
-            ArduinoOTA.handle();
+                ArduinoOTA.handle();
 #endif
 #ifdef USE_WIFI_WEB
-            webServer.handle();
+                webServer.handle();
 #endif
+            }
+            xSemaphoreGive(wifiMutex);
         }
         if (remoteActive)
         {

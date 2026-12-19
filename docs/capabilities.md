@@ -5,7 +5,7 @@ panels, holoprojectors and lights itself and runs the `DM:` sequences, so `ASTRO
 only board a client finds in the dome.
 
 AstroPixelsPlus answers the [Capabilities API](https://github.com/PunderWorks/CapabilitiesAPI)
-(CAPI), protocol 1, from library v0.4.0. A controller such as Amidala uses it to find the
+(CAPI), protocol 1, from library v0.5.0. A controller such as Amidala uses it to find the
 board, list its servos and commands, and move and calibrate the servos. The spec covers the
 protocol; this page covers what is particular to this board.
 
@@ -16,7 +16,7 @@ protocol; this page covers what is particular to this board.
 | Board id | `ASTRO` (`CAPI_BOARD_ID` in `DomeCapi.h`) |
 | Name | `AstroPixels Dome` |
 | Board type | `ESP32` |
-| Capabilities | `SERVO` (19 servos), `CMD` (the `DM:` commands), `OTA`, `WIFIAP` |
+| Capabilities | `SERVO` (19 servos), `CMD` (the `DM:` commands), `WIFIAP` v2, `OTA` |
 | Command prefixes | `DM:` `:` `*` `@` `#AP` `~RT`, so a client can route a typed command here. Not `$`: sound is off by default on this board, and another board usually plays it |
 | `firmware` | Latest tag and commit, e.g. `22.10.07+g897e185`, plus `.dirty.HHMM` for a build with uncommitted changes. Written to `capi_build_version.h` by `scripts/build_version.py` on every PlatformIO build. An Arduino IDE or Makefile build reports `unknown` and no date, so use the client's manual re-read after flashing one |
 | `firmware_date` | The build date |
@@ -89,6 +89,21 @@ PCA9685 pin number: `P1`–`P16` on the first board, `P17` and up on the second.
 - **State** is `moving` during a move and `idle` otherwise. The PCA9685 driver turns a
   servo's pulse off when its move ends, so the dome never reports `held`.
 
+## Wi-Fi AP (WIFIAP)
+
+`ASTRO` implements `WIFIAP` v2 (and omits the v1 `WIFIAP` flag line).
+
+- **Boot default:** The Wi-Fi AP starts **off** at boot (`WIFI_ENABLED false`) to reduce RF noise.
+  Use `#APWIFI1` (or the web UI) to persist it on across reboots.
+- **`STATUS?`:** Reports `STAT,<off|on>,<ssid>,<ip>` followed by `END`. `ssid` is the configured
+  AP name (default `AstroPixels`, sanitized to printable ASCII without commas, max 32 chars).
+  `ip` is the active SoftAP IP (e.g. `192.168.4.1`) when on and empty when off.
+- **`ON` / `OFF`:** Runtime-only toggle. It does not persist to flash or change `config_rev` or
+  `dirty`, so after a reboot (such as after a firmware update) the board returns to its boot
+  default. `OFF` is refused with `ERR,OFF,-,readonly` while a web OTA upload is in progress.
+  When Droid Remote (`SMQ`) is enabled, `OFF` stops only the SoftAP and keeps `WIFI_STA` active
+  so ESP-NOW keeps working.
+
 ## Commands
 
 `CMD,LIST?` lists the `DM:` commands (`capiCommandInfo[]` in `DomeCapiTables.h`). For
@@ -112,6 +127,9 @@ CAPI,ASTRO,SERVO,LIST?
 CAPI,ASTRO,SERVO,MOVE,8,50%
 CAPI,ASTRO,SERVO,SET,8,OPEN,2050
 CAPI,ASTRO,SERVO,SAVE
+CAPI,ASTRO,WIFIAP,STATUS?
+CAPI,ASTRO,WIFIAP,ON
+CAPI,ASTRO,WIFIAP,OFF
 CAPI,ASTRO,CMD,LIST?
 ```
 
