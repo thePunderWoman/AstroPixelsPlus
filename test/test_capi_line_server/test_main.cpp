@@ -190,11 +190,12 @@ static void test_a_stopped_move_is_refused_with_stopped()
     Board stoppedBoard(kDescription, &servos, nullptr, 1);
     RecordingSink sink;
     CapiLineServer server(stoppedBoard, sink, fixedDelay);
-    feed(server, "CAPI,ASTRO,SERVO,MOVE,0,50%\rCAPI,ASTRO,SERVO,HOME\rCAPI,ASTRO,SERVO,RELAX,0\r", 0);
-    TEST_ASSERT_EQUAL(3, sink.lines.size());
+    feed(server, "CAPI,ASTRO,SERVO,MOVE,0,50%\rCAPI,ASTRO,SERVO,MOVES,1,50%\rCAPI,ASTRO,SERVO,HOME\rCAPI,ASTRO,SERVO,RELAX,0\r", 0);
+    TEST_ASSERT_EQUAL(4, sink.lines.size());
     TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[0], "CAPI,ASTRO,SERVO,ERR,MOVE,0,stopped*"), sink.lines[0].c_str());
-    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[1], "CAPI,ASTRO,SERVO,ERR,HOME,-,stopped*"), sink.lines[1].c_str());
-    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[2], "CAPI,ASTRO,SERVO,OK,RELAX,0*"), sink.lines[2].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[1], "CAPI,ASTRO,SERVO,ERR,MOVES,-,stopped*"), sink.lines[1].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[2], "CAPI,ASTRO,SERVO,ERR,HOME,-,stopped*"), sink.lines[2].c_str());
+    TEST_ASSERT_TRUE_MESSAGE(startsWith(sink.lines[3], "CAPI,ASTRO,SERVO,OK,RELAX,0*"), sink.lines[3].c_str());
     for (size_t i = 0; i < sink.lines.size(); i++)
         assertChecksumValid(sink.lines[i]);
 }
