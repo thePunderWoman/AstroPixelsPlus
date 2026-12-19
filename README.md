@@ -29,7 +29,7 @@ https://github.com/reeltwo/AstroPixelsPlus/wiki
 Arduino IDE: https://www.arduino.cc/en/Main/Software  (1.8.13 or higher)
 NeoPixels: https://github.com/adafruit/Adafruit_NeoPixel/releases (1.10.5 or higher)
 Reeltwo: https://github.com/reeltwo/Reeltwo/releases  (1.1 or higher)
-CapabilitiesAPI: https://github.com/PunderWorks/CapabilitiesAPI/releases  (v0.4.0)
+CapabilitiesAPI: https://github.com/PunderWorks/CapabilitiesAPI/releases  (v0.5.0)
 
 **********
 
@@ -38,7 +38,7 @@ The default WiFi credentials are:
 SSID: AstroPixels  
 Password: Astromech 
 
-You can and should change this using the web interface. The default web address of the firmware is http://192.168.4.1
+You can and should change this using the web interface. The default web address of the firmware is http://192.168.4.1. By default the WiFi AP starts off at boot to reduce RF noise; enable it at runtime via CAPI (`CAPI,ASTRO,WIFIAP,ON`) or persistently via `#APWIFI1`.
 
 The Serial2 TTL header is by default a Marcduino serial command receiver running at 9600 baud. It will forward any serial data to Serial2 at 9600 baud. Allowing you to daisy chain the AstroPixels board with other Marcdunio compatible serial devices.
 

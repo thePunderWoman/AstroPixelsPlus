@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------------------------
 // DomeCapi — the dome answers the Capabilities API (CAPI) as board ASTRO.
 //
-// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.4.0). A client such as Amidala
+// Spec: https://github.com/PunderWorks/CapabilitiesAPI (v0.5.0). A client such as Amidala
 // finds the board with a roll call (CAPI,*,WHO?,<nonce>), reads its servos and commands,
 // and moves and calibrates the servos. Included from AstroPixelsPlus.ino after
 // DomeSequences.h.
@@ -34,6 +34,9 @@
 #include "CapiLineServer.h"
 #include "CapiServoMoves.h"
 #include "CapiServoTable.h"
+#ifdef USE_WIFI
+#include "CapiWifiAp.h"
+#endif
 #include "DomeCapiTables.h"
 
 // This board's CAPI id. Unique among the boards one client can reach.
@@ -379,6 +382,16 @@ static void capiSetup()
     capiSerial2 = &serial2;
     capiUsb = &usb;
 }
+
+#ifdef USE_WIFI
+static void capiSetWifiApBackend(CapiWifiApBackend* backend)
+{
+    if (capiBoard == nullptr || backend == nullptr)
+        return;
+    static CapiWifiApHandler handler(*backend);
+    capiBoard->setWifiApHandler(&handler);
+}
+#endif
 
 // Call from mainLoop() after domeService().
 static void capiService()
